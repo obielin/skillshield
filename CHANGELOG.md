@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Scan decoded MCP tool names, descriptions and schema text with the existing text rules, including escaped invisible characters and hidden Unicode instructions; label the evidence with the tool name (#134).
+
 ### Changed
 
 - The README explains choosing a version of the GitHub Action: `@v1` gets each new 1.x release, a pinned release such as `@v1.4.0` stays fixed, and `fail-on: none` tries a release without failing the build.

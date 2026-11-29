@@ -465,6 +465,43 @@ class SkillScanner:
             snippets += [snippet for _, snippet in hits]
             findings.append(Finding(rule=rule, snippets=snippets, line_numbers=line_numbers))
 
+        if listing is not None:
+            # JSON strings have already been decoded by the listing parser. Scan fields
+            # independently so unrelated schema values cannot combine into an instruction.
+            text_rules = [r for r in self.rules if r.id in {f"SG-{n:03}" for n in range(1, 16)}]
+            field_scanner = SkillScanner(rules=text_rules, min_severity=self.min_severity)
+            by_rule = {finding.rule_id: finding for finding in findings}
+            for tool in listing.tools:
+                values = [tool.name, tool.description, tool.input_schema]
+                tool_hits: dict[str, tuple[Rule, list[str]]] = {}
+                while values:
+                    value = values.pop()
+                    if isinstance(value, dict):
+                        values.extend(value.values())
+                    elif isinstance(value, list):
+                        values.extend(value)
+                    elif isinstance(value, str):
+                        # These invisible separators can split words after JSON decoding.
+                        readable = value.translate(
+                            dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+                        )
+                        field_result = field_scanner.scan_text(readable)
+                        if not field_result.scan_complete:
+                            scan_warning = scan_warning or field_result.scan_warning
+                        for hit in field_result.findings:
+                            _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
+                            snippets.extend(s for s in hit.snippets if s not in snippets)
+                for rule_id, (rule, snippets) in tool_hits.items():
+                    finding = by_rule.get(rule_id)
+                    if finding is None:
+                        finding = Finding(rule=rule, snippets=[], line_numbers=[])
+                        findings.append(finding)
+                        by_rule[rule_id] = finding
+                    # Prefer the tool-labelled version of evidence also found in raw JSON.
+                    finding.snippets = [s for s in finding.snippets if s not in snippets]
+                    finding.snippets.extend(f"[tool {tool.name!r}] {s}" for s in snippets)
+                    finding.line_numbers = sorted(set(finding.line_numbers) | {tool.line})
+
         score = _compute_risk_score(findings)
         level = _risk_level(score, findings)
 
