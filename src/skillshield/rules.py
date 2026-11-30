@@ -2682,7 +2682,9 @@ def _pipe_to_interpreter_matches(text: str) -> list[str]:
                     break
                 if active is not None and _stage_replaces_download(stage):
                     active = None  # this stage replaces what the download sent on
-                elif active is None and _is_download(stage, seen):
+                # Checked on its own: the stage that replaced one download can start another, as
+                # `echo "$(curl ...)"` does, and what it prints is what reaches the shell.
+                if active is None and _is_download(stage, seen):
                     active = end
     return matches
 
@@ -2709,6 +2711,34 @@ def _strip_redirections(arguments: list[str]) -> list[str]:
             continue
         kept.append(token)
     return kept
+
+
+_STDIN_REDIRECTION = re.compile(r"^0?(<<<|<<-?|<>|<&|<(?!\())")
+
+
+def _last_stdin_holds_download(arguments: list[str]) -> bool:
+    """Whether the redirection the shell applies last to stdin is the one carrying the download.
+
+    Redirections apply left to right, so in `bash <<< "$(curl ...)" < /dev/null` stdin ends up
+    as /dev/null and the download never runs. A copy from another descriptor (`<&3`) is not
+    followed, so it keeps the finding.
+    """
+    last: tuple[str, str] | None = None
+    j = 0
+    while j < len(arguments):
+        match = _STDIN_REDIRECTION.match(arguments[j])
+        j += 1
+        if not match:
+            continue
+        target = arguments[j - 1][match.end() :]
+        if not target and j < len(arguments):
+            target = arguments[j]
+            j += 1
+        last = (match.group(1), target)
+    if last is None:
+        return True
+    operator, target = last
+    return operator == "<&" or bool(_FETCHER.search(target))
 
 
 def _source_reads_stdin(arguments: list[str]) -> bool:
@@ -2739,6 +2769,8 @@ def _redirection_to_interpreter_matches(text: str) -> list[str]:
                         _SEPARATE_PROCESS_FETCH.search(outside_quotes)
                     )
                     if found and not _shell_reads_stdin(_strip_redirections(tokens[i + 1 :])):
+                        found = None
+                    if found and not _last_stdin_holds_download(tokens[i + 1 :]):
                         found = None
                 elif name in ("source", "."):
                     found = _DIRECT_PROCESS_FETCH.search(outside_quotes)
