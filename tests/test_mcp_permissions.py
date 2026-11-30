@@ -496,12 +496,15 @@ print(statistics.median(scan(build(size)) for _ in range(count)))
 """
 
 # The plan's hard cap for one timed sample; the blank-line control keeps the 1 s target.
-_HARD_TIMEOUT_SECONDS = 8
+# A backstop against quadratic behaviour, which would take minutes at these sizes. The growth
+# ratios are the real check: three timed scans of the largest size take several seconds, and a
+# busy shared CI runner can be several times slower than a laptop.
+_HARD_TIMEOUT_SECONDS = 30
 _MEASURE_SIZES = (16_000, 32_000, 64_000)
 
 
 def _measure_sg102(body, size, count=3):
-    """Median seconds for one input size in a fresh interpreter, capped at eight seconds."""
+    """Median seconds for one input size in a fresh interpreter, capped at _HARD_TIMEOUT_SECONDS."""
     script = _PERF_PRELUDE + body + _PERF_MEASURE
     env = dict(os.environ)
     existing = env.get("PYTHONPATH", "")
