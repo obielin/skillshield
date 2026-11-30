@@ -3569,11 +3569,13 @@ _TLS_OFF_PATTERNS = [
     r"\bNODE_TLS_REJECT_UNAUTHORIZED[ \t]*=[ \t]*['\"]?0\b",
     r"\bPYTHONHTTPSVERIFY[ \t]*=[ \t]*['\"]?0\b",
     # curl --insecure, and -k alone or inside a group of short flags such as -sSLk
-    r"\bcurl\b[^\n|;&]*?[ \t](?:--insecure\b|-[a-zA-Z]*(?-i:k)[a-zA-Z]*(?=[ \t;&|)]|$))",
+    r"\bcurl\b[^\n|;&]*?[ \t](?:--insecure\b|-(?-i:[a-jl-zA-Z])*(?-i:k)[a-zA-Z]*(?=[ \t;&|)]|$))",
     # wget --no-check-certificate
     r"\bwget\b[^\n|;&]*?[ \t]--no-check-certificate\b",
     # git config [--global] [http.<url>.]sslVerify false, and GIT_SSL_NO_VERIFY
-    r"\bgit\b[^\n|;&]*?[ \t]http(?:\.\S*)?\.sslVerify(?:=|[ \t]+)(?:false|0|off|no)\b",
+    # (a query or a removal such as --unset or --get does not write the value)
+    r"\bgit\b(?![^\n|;&]*?[ \t]--(?:unset|unset-all|get|get-all|get-regexp|get-urlmatch|remove-section|list)\b)"
+    r"[^\n|;&]*?[ \t]http(?:\.\S*)?\.sslVerify(?:=|[ \t]+)(?:false|0|off|no)\b",
     r"\bGIT_SSL_NO_VERIFY[ \t]*=[ \t]*['\"]?(?:1|true)\b",
 ]
 

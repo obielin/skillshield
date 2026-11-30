@@ -3092,6 +3092,8 @@ class TestTlsVerificationOffRule:
             "wget https://example.com/file.tar.gz",
             "git config http.sslVerify true",
             "git config --global user.name 'Example User'",
+            "git config --global --unset http.sslVerify false",
+            "git config --get http.sslVerify false",
             "export NODE_TLS_REJECT_UNAUTHORIZED=1",
             "export PYTHONHTTPSVERIFY=1",
             "npm config set strict-ssl true",
@@ -3106,7 +3108,11 @@ class TestTlsVerificationOffRule:
     def test_long_unbroken_input_scans_in_linear_time(self):
         import time
 
-        for text in ("--trusted-host" + " " * 50_000, "git config " + "http." * 20_000):
+        for text in (
+            "--trusted-host" + " " * 50_000,
+            "git config " + "http." * 20_000,
+            "curl -" + "k" * 50_000 + "1",
+        ):
             start = time.perf_counter()
             RULE_TLS_VERIFICATION_OFF.match(text)
             assert time.perf_counter() - start < 1.0
