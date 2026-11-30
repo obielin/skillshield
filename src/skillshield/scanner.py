@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import importlib.util
+import os
 import re
 import sys
 import time
@@ -655,8 +656,20 @@ class SkillScanner:
         """
         exts = extensions or SKILL_EXTENSIONS
         base = Path(directory)
-        glob = base.rglob("*") if recursive else base.glob("*")
-        all_files = [p for p in sorted(glob) if p.is_file()]
+        walk_errors: list[tuple[Path, OSError]] = []
+
+        def record_walk_error(error: OSError) -> None:
+            """Keep an unreadable directory visible instead of silently skipping it."""
+            walk_errors.append((Path(error.filename) if error.filename else base, error))
+
+        all_files: list[Path] = []
+        for root, _directories, filenames in os.walk(
+            base, topdown=True, onerror=record_walk_error
+        ):
+            all_files.extend(Path(root, filename) for filename in filenames)
+            if not recursive:
+                break
+        all_files.sort()
         paths = [
             p
             for p in all_files
@@ -696,7 +709,23 @@ class SkillScanner:
             on_progress and on_progress(name, i + 1, total)
             results.append(self._scan_compiled_file(path, base))
 
-        metadata = {"unscanned": unscanned} if unscanned else {}
+        for path, error in walk_errors:
+            try:
+                name = path.relative_to(base).as_posix()
+            except ValueError:
+                name = str(path)
+            unscanned.append(name)
+            results.append(
+                SkillScanResult(
+                    skill_name=name,
+                    findings=[],
+                    risk_score=0.0,
+                    risk_level="ERROR",
+                    error=str(error),
+                )
+            )
+
+        metadata = {"unscanned": sorted(unscanned)} if unscanned else {}
         return BatchScanReport(results=results, metadata=metadata)
 
     def scan_texts(
