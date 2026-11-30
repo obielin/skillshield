@@ -2611,7 +2611,9 @@ def _is_download(stage: str, outside_quotes: str) -> bool:
     if not _FETCHER.search(stage):
         return False
     if _FETCHER.search(outside_quotes) and ("$(" in outside_quotes or "`" in outside_quotes):
-        return True  # `echo "$(curl ...)"` prints the download, it does not just name it
+        # `echo "$(curl ...)"` prints the download, it does not just name it, unless that
+        # output goes to a file: `echo "$(curl ...)" > saved.sh | bash`.
+        return not _redirects_stdout_away(stage)
     words = outside_quotes.split()
     if words and words[0].lower() in _TEXT_PRINTERS:
         return False
@@ -2714,6 +2716,46 @@ def _strip_redirections(arguments: list[str]) -> list[str]:
 
 
 _STDIN_REDIRECTION = re.compile(r"^0?(<<<|<<-?|<>|<&|<(?!\())")
+_ANY_REDIRECTION = re.compile(r"&>>|&>|<<<|<<-?|<>|<&|>>|>\||>&|>|<(?!\()")
+
+
+def _split_redirections(word: str) -> list[str]:
+    """Cut a word at each redirection operator outside quotes and substitutions.
+
+    `<<<"$(curl ...)"</dev/null` is two redirections written without a space; the shell
+    applies both, so they are read as `<<<"$(curl ...)"` and `</dev/null`.
+    """
+    pieces: list[str] = []
+    start, quote, depth, i = 0, "", 0, 0
+    while i < len(word):
+        ch = word[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif not depth and ch in "<>&":
+            operator = _ANY_REDIRECTION.match(word, i)
+            if operator:
+                # A descriptor number that starts the piece belongs to the operator (`3<file`).
+                if not word[start:i].isdigit() and i > start:
+                    pieces.append(word[start:i])
+                    start = i
+                i = operator.end()
+                continue
+        i += 1
+    pieces.append(word[start:])
+    return [piece for piece in pieces if piece]
 
 
 def _last_stdin_holds_download(arguments: list[str]) -> bool:
@@ -2723,6 +2765,7 @@ def _last_stdin_holds_download(arguments: list[str]) -> bool:
     as /dev/null and the download never runs. A copy from another descriptor (`<&3`) is not
     followed, so it keeps the finding.
     """
+    arguments = [piece for word in arguments for piece in _split_redirections(word)]
     last: tuple[str, str] | None = None
     j = 0
     while j < len(arguments):
@@ -2738,7 +2781,11 @@ def _last_stdin_holds_download(arguments: list[str]) -> bool:
     if last is None:
         return True
     operator, target = last
-    return operator == "<&" or bool(_FETCHER.search(target))
+    if operator == "<&":
+        return True
+    # Only a substitution runs the fetcher; `< curl.log` reads a file that is merely named so.
+    runs_command = "$(" in target or "`" in target or target.startswith("<(")
+    return runs_command and bool(_FETCHER.search(target))
 
 
 def _source_reads_stdin(arguments: list[str]) -> bool:

