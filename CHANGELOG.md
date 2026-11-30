@@ -23,6 +23,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - SG-008's checks for invisible Unicode (tag characters, variation selectors, bidirectional controls), the hidden-text pass the scanner runs before every rule, and SG-001's Chinese, Japanese and Korean checks now skip ASCII-only files and files without those characters, instead of walking every line. SG-013 skips its character-by-character `pip install -i` walk when the text has no `pip install`. On the 4 MB benchmark files SG-008 is about 35–40% faster, SG-013 about 60% faster, and a full scan 7–10% faster. What the rules detect is unchanged (#144).
 - CI tests on Python 3.13 and 3.14 as well as 3.10 to 3.12, and the package metadata lists 3.13 and 3.14 as supported (#109, by @Noblesse013).
 
+### Fixed
+
+- SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding, and so does a redirection inside a `$(...)` substitution, which belongs to the substituted command (#193, by @noahkhomer18).
+
 ## [1.4.0]
 
 ### Upgrade notes
