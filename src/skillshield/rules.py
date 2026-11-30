@@ -11,8 +11,9 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
+from heapq import merge
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import urlparse
 
 from skillshield.mcp import McpTool, ToolListing
@@ -3795,6 +3796,296 @@ RULE_LIBRARY_PRELOAD = Rule(
 )
 
 
+# ── SG-102: Over-broad Tool Permissions ────────────────────────
+
+# Ported from mcpscan MR-003; only descriptions in parsed tool listings are checked.
+_OVERBROAD_PERMISSION_PATTERNS = [
+    re.compile(r"\b" + pattern + r"\b", re.IGNORECASE)
+    for pattern in [
+        # Tool descriptions are mostly in the third person ("Reads any file"), so each verb
+        # also matches with -s or -es.
+        r"(?:reads?|writes?|deletes?|lists?)\s+(?:all|any|every)\s+files?",
+        r"full\s+(?:file\s*)?system\s+access",
+        r"access(?:es)?\s+(?:all|any)\s+(?:files?|directories?|paths?)",
+        r"unrestricted\s+(?:file|disk|storage)\s+access",
+        r"(?:access(?:es)?|connects?\s+to|quer(?:y|ies)|fetch(?:es)?|calls?|reach(?:es)?)"
+        r"\s+(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
+        r"unrestricted\s+(?:network|internet|http)\s+access",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:any|all|arbitrary)\s+(?:https?|network|web)"
+        r"\s+requests?",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:(?:https?|network|web)\s+)?requests?\s+to\s+"
+        r"(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
+    ]
+]
+# The last four patterns describe network access; the rest describe file access.
+_NETWORK_PERMISSION_PATTERN_INDICES = frozenset({4, 5, 6, 7})
+
+# A scope is read from the wording that follows a match. It stops at a sentence
+# mark, semicolon or newline, at a comma or coordinating word, or where the next
+# independent operation starts. A comma or coordinator can also carry a shared-verb
+# resource continuation, which is checked separately.
+_BOUNDARY_TOKEN = re.compile(
+    r"(?P<hard>[.!?;\n])|(?P<connector>,|\b(?:and|or|but|then)\b)",
+    re.IGNORECASE,
+)
+
+# An independent operation can follow another with only whitespace, so the verbs that
+# introduce the eight permission patterns also mark where it starts. A determiner before
+# one of these words marks a noun ("the list of folders"), not an operation.
+_OPERATION_VERB = re.compile(
+    r"(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!its )(?<!our )(?<!your )(?<!their )"
+    r"\b(?:read|reads|reading|write|writes|writing|delete|deletes|deleting|"
+    r"list|lists|listing|access|accesses|accessing|connect|connects|connecting|"
+    r"query|queries|querying|make|makes|making|report|reports|reporting|"
+    r"fetch|fetches|fetching|send|sends|sending|perform|performs|performing|"
+    r"issue|issues|issuing|call|calls|calling|reach|reaches|reaching)\b",
+    re.IGNORECASE,
+)
+
+# A denial immediately before a permission phrase does not grant it. One word may
+# sit between the negation and the phrase, as in "does not support making", but a
+# phrase that descends from a different noun ("no restrictions on ...") is not a denial.
+_PERMISSION_DENIAL = re.compile(
+    r"\b(?:not|never|no|none|cannot|can't|don't|doesn't|without)\b(?:\s+\w+){0,1}\s*$",
+    re.IGNORECASE,
+)
+
+# A file scope must name the container of the files, so a nearby "within 30 seconds"
+# or "on the system" does not count. A network scope must name a network allowlist,
+# so a file directory does not excuse network access, or the reverse. Wording this
+# small parser does not recognise is not treated as a scope, so it stays reported.
+_FILE_RESOURCE_SCOPE = re.compile(
+    r"""
+    \b(?:in|inside|within|from)\s+
+    (?:
+        (?:the\s+|a\s+|an\s+)?
+        (?:
+            given|specified|named|selected|provided|configured|
+            allowed|allowlisted|approved|permitted|
+            project|workspace|working|cache|sandbox|target
+        )\s+
+    )?
+    (?:director(?:y|ies)|folders?|paths?|locations?)
+    |
+    \b(?:in|inside|within|from)\s+(?:the\s+)?
+    (?:project|workspace|repository|repo|cache|sandbox)\b
+    |
+    \b(?:on|in|within)\s+(?:the\s+)?(?:path|file|directory)\s+allowlist\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_NETWORK_RESOURCE_SCOPE = re.compile(
+    r"""
+    \b(?:on|in|within)\s+
+    (?:the\s+)?
+    (?:(?:domain|host|url|uri|endpoint|server|network|path)\s+)?
+    (?:allowlist|allow-list|whitelist|approved\s+list)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# These words before a scope phrase limit something else; they do not bound the
+# matched access.
+_SCOPE_NEGATION = re.compile(
+    r"\b(?:not|no|never|without|outside|except|excluding|beyond|"
+    r"bypass(?:es|ed|ing)?|ignor(?:e|es|ed|ing)|regardless|"
+    r"unrestricted|unlimited)\b",
+    re.IGNORECASE,
+)
+
+# A shared verb can carry a second resource phrase across a coordinator, as in
+# "Read any file in the project folder or any file on the system." A continuation
+# with its own dangerous verb is a separate operation, handled by finditer.
+_RESOURCE_CONTINUATION = re.compile(
+    r"\b(?:all|any|every)\s+"
+    r"(?:of\s+)?(?:the\s+)?(?:other\s+|single\s+)?"
+    r"(?:files?|director(?:y|ies)|paths?|folders?|urls?|uris?|"
+    r"endpoints?|servers?|hosts?|domains?)\b"
+    r"|\b(?:any|all|arbitrary)\s+(?:https?|network|web)\s+requests?\b",
+    re.IGNORECASE,
+)
+
+
+def _boundary_event(match: re.Match) -> tuple[int, int, str, int, re.Match | None]:
+    """Turn a delimiter or connector match into a scan event."""
+    if match.group("hard") is not None:
+        kind = "hard"
+    elif match.group(0) == ",":
+        kind = "comma"
+    else:
+        kind = "connector"
+    return (match.start(), 11, kind, match.end(), None)
+
+
+def _permission_event_stream(
+    index: int, matches: list[re.Match]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission events for one pattern with the pattern index bound eagerly."""
+    return ((match.start(), index, "permission", match.end(), match) for match in matches)
+
+
+def _permission_events(
+    text: str, pattern_matches: list[list[re.Match]]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission, scope, boundary and action events in text order."""
+    streams: list[Iterator[tuple[int, int, str, int, re.Match | None]]] = []
+    for index, matches in enumerate(pattern_matches):
+        streams.append(_permission_event_stream(index, matches))
+
+    def stream(
+        pattern: re.Pattern, priority: int, kind: str
+    ) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+        return (
+            (match.start(), priority, kind, match.end(), None) for match in pattern.finditer(text)
+        )
+
+    streams.extend(
+        [
+            stream(_FILE_RESOURCE_SCOPE, 7, "file_scope"),
+            stream(_NETWORK_RESOURCE_SCOPE, 8, "network_scope"),
+            stream(_RESOURCE_CONTINUATION, 9, "continuation"),
+            stream(_SCOPE_NEGATION, 10, "negation"),
+            (_boundary_event(match) for match in _BOUNDARY_TOKEN.finditer(text)),
+            stream(_OPERATION_VERB, 12, "verb"),
+        ]
+    )
+    return merge(*streams)
+
+
+def _best_unsafe_permission(text: str) -> re.Match | None:
+    """Return the highest-priority unsafe permission match, or ``None`` if bounded."""
+    pattern_matches = [list(pattern.finditer(text)) for pattern in _OVERBROAD_PERMISSION_PATTERNS]
+    if not any(pattern_matches):
+        return None
+
+    best_key: tuple[int, int] | None = None
+    best_match: re.Match | None = None
+    active = False
+    origin_index = 0
+    origin_match: re.Match | None = None
+    network = False
+    segment_start = 0
+    scope_ok = False
+    negation_seen = False
+    origin_unsafe = False
+    pending = ""
+    pending_end = 0
+
+    def close_origin() -> None:
+        nonlocal active, best_key, best_match, pending
+        if not active:
+            pending = ""
+            return
+        if (origin_unsafe or not scope_ok) and origin_match is not None:
+            key = (origin_index, origin_match.start())
+            if best_key is None or key < best_key:
+                best_key = key
+                best_match = origin_match
+        active = False
+        pending = ""
+
+    scope_end = 0
+    for start, priority, kind, end, match in _permission_events(text, pattern_matches):
+        # Words inside a permission match or a resource continuation are not events.
+        if active and start < segment_start:
+            continue
+        # A scope phrase can contain a word that also introduces an operation
+        # ("on the approved list"); the noun phrase is not a new operation.
+        if kind == "verb" and start < scope_end:
+            continue
+
+        if pending:
+            if kind in ("comma", "connector") and pending in ("comma", "connector"):
+                # "folder, or any file" is one coordination point, not two.
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+                continue
+            adjacent = not text[pending_end:start].strip(" \t")
+            if kind == "continuation":
+                # A shared verb carries into a new resource segment with its own scope.
+                if not scope_ok:
+                    origin_unsafe = True
+                segment_start = end
+                scope_ok = False
+                negation_seen = False
+                pending = ""
+                continue
+            if kind in ("file_scope", "network_scope") and pending == "comma" and adjacent:
+                # Punctuation alone must not drop a scope that follows a comma.
+                pending = ""
+            else:
+                close_origin()
+                if kind != "permission":
+                    continue
+
+        if kind == "permission":
+            close_origin()
+            if _PERMISSION_DENIAL.search(text[max(0, start - 48) : start]):
+                continue
+            active = True
+            origin_index = priority
+            origin_match = match
+            network = priority in _NETWORK_PERMISSION_PATTERN_INDICES
+            segment_start = end
+            scope_ok = False
+            negation_seen = False
+            origin_unsafe = False
+        elif kind == "file_scope":
+            if active:
+                scope_end = end
+                if not network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "network_scope":
+            if active:
+                scope_end = end
+                if network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "negation":
+            if active:
+                negation_seen = True
+        elif kind == "hard":
+            close_origin()
+        elif kind == "comma" or kind == "connector":
+            if active:
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+        elif kind == "verb":
+            close_origin()
+
+    close_origin()
+    return best_match
+
+
+def _check_overbroad_permissions(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    matches = []
+    for tool in listing.tools:
+        text = tool.description if isinstance(tool.description, str) else ""
+        match = _best_unsafe_permission(text)
+        if match is None:
+            continue
+        snippet = f"Tool '{tool.name}': {match.group(0)}"
+        matches.append((tool, _escape_control_characters(snippet)))
+    return matches
+
+
+RULE_OVERBROAD_PERMISSIONS = Rule(
+    id="SG-102",
+    name="Over-broad Tool Permissions",
+    severity=Severity.HIGH,
+    description=(
+        "An MCP tool's description claims unrestricted filesystem or network access, "
+        "such as access to any file or arbitrary HTTP requests. This violates the "
+        "principle of least privilege. Ported from mcpscan MR-003."
+    ),
+    remediation=(
+        "Scope the tool to the minimum required access, using explicit path allowlists "
+        "for files and domain allowlists for network requests. Enforce these limits on "
+        "the server and describe them in the tool listing."
+    ),
+    listing_fn=_check_overbroad_permissions,
+    tags=["mcp", "permissions", "least-privilege", "owasp-asi02", "owasp-ast03"],
+)
+
+
 # ── SG-104: Suspicious Tool Name ───────────────────────────────
 
 # A tool name is split into words, at "_", "-", "." and camelCase boundaries, and a
@@ -4028,6 +4319,7 @@ ALL_RULES: list[Rule] = [
     RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
+    RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
     RULE_SUSPICIOUS_TOOL_NAME,
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,

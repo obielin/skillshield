@@ -42,7 +42,7 @@ An agent skill is a file of instructions or code that an AI agent loads and foll
 - Snyk's ToxicSkills study scanned 3,984 skills from ClawHub and skills.sh. 534 skills (13.4%) had at least one critical issue. 1,467 skills had at least one security issue. Snyk confirmed 76 malicious payloads. [[2]](#sources)
 - The OWASP Agentic Skills Top 10 lists Malicious Skills as AST01 and Supply Chain Compromise as AST02. [[3]](#sources)
 
-skillshield checks skill files for these patterns with 22 rules. It runs locally and needs no network access.
+skillshield checks skill files for these patterns with 23 rules. It runs locally and needs no network access.
 
 ---
 
@@ -431,12 +431,13 @@ and never calls a tool: the scan works offline and sends nothing.
 | SG-016 | MEDIUM | Certificate Checks Turned Off | A command or setting that switches off TLS certificate checking for a download or install: `curl -k` or `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, `npm config set strict-ssl false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `git config http.sslVerify false` or `GIT_SSL_NO_VERIFY=1`. The source may be the right one, but anyone on the network can swap the download (CWE-295, OWASP AST02). |
 | SG-017 | HIGH | Git Setting That Runs a Program | `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into the `[core]` or `[credential]` section of a `.gitconfig` file. Git then runs the named program on later commands, and `credential.helper` also receives the user's credentials. Reading or unsetting a key, and prose that only explains a key, are not flagged. |
 | SG-018 | MEDIUM | Library Preloaded Into Other Programs | `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value (`export`, `env`, `setenv`, Dockerfile `ENV`, or a leading assignment), `LD_LIBRARY_PATH` with a temporary or download folder among its entries (`/tmp`, `/var/tmp`, `/dev/shm`, `~/Downloads`), and writes to `/etc/ld.so.preload` (a redirect, `tee`, `cp`, `mv`, `install` or Python `open` for writing). A library loaded this way runs inside every program started afterwards. MEDIUM because some legitimate skills do this: the finding asks the reviewer to check why. Mentions that only explain the variables, `unset`, an empty value, and reading `/etc/ld.so.preload` are not flagged. |
+| SG-102 | HIGH | Over-broad Tool Permissions | An MCP tool description claims access to any file, full filesystem access or unrestricted network requests. Matches explicit phrases in parsed listings, names the tool and reports its source line; it does not verify the server's actual permissions. Ported from [mcpscan MR-003](https://github.com/obielin/mcpscan/blob/main/src/mcpscan/rules.py). |
 | SG-103 | HIGH | Unrestricted Path Parameter | Each filesystem path parameter needs its own `pattern` or `enum` (including array `items`); a restriction on another field does not hide it. |
 | SG-104 | HIGH | Suspicious Tool Name | An MCP tool in a saved listing whose name suggests harmful behaviour, such as `harvest_credentials`, `exfiltrate_data`, `steal_cookies`, `leak_secrets`, `bypass_auth`, `intercept_requests`, `sniff_traffic`, `dump_credentials` or `upload_all_files`. Words are matched whole, so `stealth_mode_toggle` and `dump_truck_lookup` are not flagged. |
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 
-That is 5 CRITICAL rules, 11 HIGH rules, 5 MEDIUM rules and 1 LOW rule (22 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 5 CRITICAL rules, 12 HIGH rules, 5 MEDIUM rules and 1 LOW rule (23 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text hidden behind
@@ -447,7 +448,7 @@ They are planned, and each one is added to this table as it lands:
 | Rule | Issue | Name | Status |
 |---|---|---|---|
 | SG-101 | #135 | Unsafe server authentication | planned |
-| SG-102 | #136 | Over-broad tool permissions | planned |
+| SG-102 | #136 | Over-broad tool permissions | implemented |
 | SG-103 | #137 | Unrestricted path parameter | implemented |
 | SG-105 | #139 | Tool with no description or input schema | added |
 | SG-106 | #140 | Excessive tool count | implemented |
@@ -489,6 +490,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-016 | Certificate Checks Turned Off | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise |
 | SG-017 | Git Setting That Runs a Program | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-018 | Library Preloaded Into Other Programs | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
+| SG-102 | Over-broad Tool Permissions | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 | SG-103 | Unrestricted Path Parameter | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
 | SG-104 | Suspicious Tool Name | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
 | SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata |
@@ -721,7 +723,7 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as SG-011, points at line 1.
-- The rule list in the log always holds all 22 rules.
+- The rule list in the log always holds all 23 rules.
 - Files the scan did not open are listed in `runs[0].properties.unscanned`. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
 
 ---
@@ -811,7 +813,7 @@ It takes the settings above as environment variables (`SKILLSHIELD_PATHS`, `SKIL
 
 A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings).
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 22 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 23 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
