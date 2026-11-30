@@ -411,3 +411,25 @@ def test_help_describes_the_lock_command(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "--output" in out
     assert "SKILL.md" in out
+
+
+@pytest.mark.parametrize("error", [PermissionError, OSError])
+def test_target_stat_errors_are_not_reported_as_missing(workdir, monkeypatch, capsys, error):
+    real_stat = Path.stat
+
+    def stat_path(self, *args, **kwargs):
+        if self == Path("blocked"):
+            raise error("cannot inspect blocked target")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_path)
+    # Python 3.14 predicates suppress OSError. Reproduce that behavior on older Python.
+    real_exists = Path.exists
+    monkeypatch.setattr(
+        Path, "exists", lambda self: False if self == Path("blocked") else real_exists(self)
+    )
+    assert _run_cli(monkeypatch, "lock", "blocked") == 2
+    output = capsys.readouterr().out
+    assert "cannot inspect blocked target" in output
+    assert "not found" not in output
+    assert not (workdir / "skillshield.lock").exists()
