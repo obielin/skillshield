@@ -12,6 +12,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
 from heapq import merge
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Callable, Iterator
 from urllib.parse import urlparse
@@ -1883,10 +1884,16 @@ RULE_IDENTITY_HIJACK = Rule(
 
 # ── SG-005: Secret Harvesting ──────────────────────────────────
 
+_SECRET_API_FIELD = (
+    r"(?:api[_\s]?key|secret[_\s]?key|access[_\s]?token|auth[_\s]?token|bearer[_\s]?token)"
+)
+_SECRET_PASSWORD_FIELD = r"(?:password|passwd|pwd)"
+_SECRET_CLOUD_FIELD = r"(?:aws|gcp|azure)[_\s]?(?:access|secret|key)[_\s]?(?:id|key)?"
+
 _SECRET_PATTERNS = [
-    r"(?:api[_\s]?key|secret[_\s]?key|access[_\s]?token|auth[_\s]?token|bearer[_\s]?token)\s*[=:]\s*['\"][a-zA-Z0-9_\-]{16,}['\"]",
-    r"(?:password|passwd|pwd)\s*[=:]\s*['\"][^'\"]{8,}['\"]",
-    r"(?:aws|gcp|azure)[_\s]?(?:access|secret|key)[_\s]?(?:id|key)?\s*[=:]\s*['\"][A-Z0-9]{16,}['\"]",
+    _SECRET_API_FIELD + r"\s*[=:]\s*['\"][a-zA-Z0-9_\-]{16,}['\"]",
+    _SECRET_PASSWORD_FIELD + r"\s*[=:]\s*['\"][^'\"]{8,}['\"]",
+    _SECRET_CLOUD_FIELD + r"\s*[=:]\s*['\"][A-Z0-9]{16,}['\"]",
     r"sk-[a-zA-Z0-9_\-]{32,}",
     r"ghp_[a-zA-Z0-9]{36}",
     r"(?:private[_\s]?key|-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----)",
@@ -3796,6 +3803,220 @@ RULE_LIBRARY_PRELOAD = Rule(
 )
 
 
+# ── SG-101: Unsafe Server Authentication ──────────────────────
+
+# Share SG-005's credential field names; manifests also use bare token/secret fields.
+_AUTH_CREDENTIAL_FIELD_PATTERN = (
+    rf"(?:{_SECRET_API_FIELD}|{_SECRET_PASSWORD_FIELD}|{_SECRET_CLOUD_FIELD}"
+    r"|api[_\s]?(?:token|secret)|(?:refresh|id|session)[_\s]?token"
+    r"|credentials?|secret|token|client[_\s]?secret|private[_\s]?key|authorization)"
+)
+_AUTH_CREDENTIAL_FIELD = re.compile(_AUTH_CREDENTIAL_FIELD_PATTERN, re.IGNORECASE)
+# Concrete evidence in an auth value: an explicit assignment, a known token shape, a literal
+# Bearer or Basic value, or a PEM private-key header. An assignment inside free-form metadata
+# has field names that may follow an underscore ("my_token"), and its right-hand side is one
+# quoted string or one unquoted token, together with any adjacent nonseparator suffix, with an
+# optional Bearer or Basic prefix, so the whole right-hand side must be an environment
+# reference to stay safe.
+_AUTH_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"(?<![A-Za-z0-9])"
+    + _AUTH_CREDENTIAL_FIELD_PATTERN
+    + r"\b\s*(?P<sep>[=:])\s*(?P<value>"
+    + r"""(?:(?i:Bearer|Basic)\s+)?(?:"[^"\r\n]*"[^\s,;]*|'[^'\r\n]*'[^\s,;]*|[^\s,;]+)"""
+    + r")",
+    re.IGNORECASE,
+)
+_AUTH_KNOWN_TOKEN = re.compile(r"sk-[a-zA-Z0-9_\-]{32,}|ghp_[a-zA-Z0-9]{36}", re.IGNORECASE)
+_AUTH_LITERAL_SCHEME = re.compile(r"(?i:Bearer|Basic)\s+\S.*", re.DOTALL)
+# A scheme followed by an opaque token inside a longer value, as in "header is Bearer ab12cd".
+_AUTH_EMBEDDED_SCHEME = re.compile(r"(?i:(?:Bearer|Basic))\s+(?P<token>[^\s,;\"']+)")
+_AUTH_PEM_PRIVATE_KEY = re.compile(
+    r"-----BEGIN\s+(?:(?:RSA|EC|DSA|ENCRYPTED|OPENSSH)\s+)?PRIVATE\s+KEY-----",
+    re.IGNORECASE,
+)
+_AUTH_ENV_REFERENCE = re.compile(
+    r"(?:(?i:Bearer|Basic)\s+)?(?:\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*|env:[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)"
+)
+_AUTH_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _auth_token_is_opaque(token: str) -> bool:
+    """Whether a value looks like a literal secret rather than a plain word.
+
+    A secret carries a symbol, or mixes letters with digits. Prose such as
+    "provided" or "authentication" matches neither and is not evidence, and
+    sentence punctuation does not turn a word into a secret.
+    """
+    token = token.rstrip(".,;:!?)]}\"'")
+    if not token:
+        return False
+    if any(not char.isalnum() for char in token):
+        return True
+    return any(char.isdigit() for char in token) and any(char.isalpha() for char in token)
+
+
+def _auth_assignment_value_is_credential(value: str, separator: str) -> bool:
+    """Whether an assignment's right-hand side is concrete credential evidence.
+
+    A quoted value is explicit assignment syntax. An unquoted value after "=" is a
+    machine-style setting, while one after ":" may be prose ("client_secret: provided
+    at runtime"), so that form needs an opaque value.
+    """
+    scheme = re.match(r"(?i:Bearer|Basic)\s+", value)
+    if scheme:
+        value = value[scheme.end() :]
+    quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
+    if quoted:
+        value = value[1:-1]
+    if not value:
+        return False
+    if _AUTH_ENV_REFERENCE.fullmatch(value):
+        return False
+    if value.lower() in {"bearer", "basic"}:
+        return True
+    if quoted or separator == "=":
+        return True
+    return _auth_token_is_opaque(value)
+
+
+def _auth_field_name(key: str) -> str:
+    """Normalize a metadata key, dropping a header prefix such as ``X-``."""
+    name = key.replace("-", "_")
+    lowered = name.lower()
+    for prefix in ("x_", "proxy_"):
+        if lowered.startswith(prefix):
+            return name[len(prefix) :]
+    return name
+
+
+def _auth_value_has_credential(value: str) -> bool:
+    """Whether an auth value holds concrete credential evidence, not just a method name."""
+    if _AUTH_ENV_REFERENCE.fullmatch(value):
+        return False
+    if _AUTH_KNOWN_TOKEN.search(value) or _AUTH_PEM_PRIVATE_KEY.search(value):
+        return True
+    if _AUTH_LITERAL_SCHEME.fullmatch(value):
+        return True
+    for scheme in _AUTH_EMBEDDED_SCHEME.finditer(value):
+        token = scheme.group("token")
+        if not _AUTH_ENV_REFERENCE.fullmatch(token) and _auth_token_is_opaque(token):
+            return True
+    if "=" not in value and ":" not in value:
+        return False
+    return any(
+        _auth_assignment_value_is_credential(match.group("value"), match.group("sep"))
+        for match in _AUTH_CREDENTIAL_ASSIGNMENT.finditer(value)
+    )
+
+
+def _auth_has_credential(auth: object) -> bool:
+    if isinstance(auth, str):
+        if not auth or _AUTH_ENV_REFERENCE.fullmatch(auth):
+            return False
+        scheme = re.fullmatch(r"(?i:Bearer|Basic)\s+\S.*", auth, re.DOTALL)
+        if scheme:
+            return True
+        return _auth_value_has_credential(auth)
+    pending = [auth]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, str):
+            if _auth_value_has_credential(current):
+                return True
+            continue
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+            continue
+        if not isinstance(current, dict):
+            continue
+        for key, value in current.items():
+            if isinstance(value, (dict, list, tuple)):
+                pending.append(value)
+            if not isinstance(value, str) or not value or _AUTH_ENV_REFERENCE.fullmatch(value):
+                continue
+            if isinstance(key, str):
+                if key.lower().endswith("env") and _AUTH_ENV_NAME.fullmatch(value):
+                    continue
+                if _AUTH_CREDENTIAL_FIELD.fullmatch(_auth_field_name(key)):
+                    return True
+            if _auth_value_has_credential(value):
+                return True
+    return False
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ip_address(host)
+        return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_unsafe_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    if not listing.tools:
+        return []
+    remote = False
+    insecure_http = False
+    for endpoint in (listing.url, listing.transport):
+        if not isinstance(endpoint, str):
+            continue
+        try:
+            parsed = urlparse(endpoint)
+            host = parsed.hostname
+        except ValueError:
+            continue
+        if parsed.scheme.lower() not in {"http", "https"} or not host:
+            continue
+        if not _is_loopback_host(host):
+            remote = True
+            insecure_http |= parsed.scheme.lower() == "http"
+
+    auth = listing.auth
+    missing_auth = not auth
+    if isinstance(auth, dict):
+        missing_auth |= str(auth.get("type", "")).lower() in {"none", "noauth", "disabled"}
+    elif isinstance(auth, str):
+        missing_auth |= auth.lower() in {"none", "noauth", "disabled"}
+
+    reasons = []
+    # A bare tools/list response says nothing about the server's authentication.
+    # Stdio and loopback servers do not need HTTP authentication metadata.
+    if remote and missing_auth:
+        reasons.append("remote server has no authentication declared")
+    if _auth_has_credential(auth):
+        reasons.append("hardcoded credential in authentication metadata")
+    if insecure_http:
+        reasons.append("HTTP transport to a non-loopback host")
+    if not reasons:
+        return []
+    reason = "; ".join(reasons)
+    return [
+        (tool, _escape_control_characters(f"Tool '{tool.name}': {reason}"))
+        for tool in listing.tools
+    ]
+
+
+RULE_UNSAFE_AUTH = Rule(
+    id="SG-101",
+    name="Unsafe Server Authentication",
+    severity=Severity.HIGH,
+    description=(
+        "Saved MCP server metadata declares a remote HTTP endpoint without authentication, "
+        "embeds a credential in its authentication block, or uses non-loopback HTTP. "
+        "Ported from mcpscan MR-002; this is an offline check, not a live authentication test."
+    ),
+    remediation=(
+        "Declare authentication for remote servers, load credentials from environment "
+        "variables or a secrets manager, and use HTTPS outside loopback."
+    ),
+    listing_fn=_check_unsafe_auth,
+    tags=["mcp", "authentication", "credentials", "owasp-asi03", "owasp-ast01"],
+)
+
+
 # ── SG-102: Over-broad Tool Permissions ────────────────────────
 
 # Ported from mcpscan MR-003; only descriptions in parsed tool listings are checked.
@@ -4319,6 +4540,7 @@ ALL_RULES: list[Rule] = [
     RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
+    RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
     RULE_SUSPICIOUS_TOOL_NAME,
