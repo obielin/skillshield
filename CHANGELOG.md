@@ -5,12 +5,28 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ## [Unreleased]
 
 ### Fixed
-
 - Scan decoded MCP tool names, descriptions and schema text with the existing text rules, including escaped invisible characters and hidden Unicode instructions; label the evidence with the tool name (#134, by @arin30).
+### Added
+- SG-101 flags unsafe authentication metadata in saved MCP tool listings: undeclared authentication on remote HTTP endpoints, literal credentials in auth fields, and non-loopback HTTP transport. Findings name each tool and its line without echoing credential values. Stdio, loopback endpoints and environment-variable references are handled separately; this offline rule does not test a live server's access controls (#135).
+- SG-101 now distinguishes authentication method names such as `private_key_jwt` from concrete credentials. It flags explicit credential assignments, known `sk-`/`ghp_` token shapes, literal Bearer/Basic values and PEM private-key headers in authentication metadata, while leaving complete environment references, bare scheme names and method-only values unflagged.
+- SG-101 no longer treats empty or complete environment-variable assignments in free-form authentication metadata as hardcoded credentials. It now checks every assignment in a value, so a literal beside a safe reference is still reported.
+- SG-102 flags explicit claims of over-broad filesystem or network access in saved MCP tool descriptions, with the tool name and source line. Descriptions in the third person ("Reads any file on the system", "Sends HTTP requests to any host") count as well. Ported from mcpscan MR-003; scoped documentation tools remain unflagged by this rule (#136, by @pear1-pea).
+- SG-102 now checks each tool description in one linear pass, so a local scope no longer excuses a later operation after a coordinator, `then`, comma, semicolon, period or newline. A shared-verb continuation is recognised after a comma or coordinator such as `and`, `or` or `then`, and not after a space alone: "Read any file in the project folder, or any file on the system" is flagged, while "Read any file in the project folder or any file in the cache folder" stays safe. A scope after a negation is not positive, a valid scope before a negation stays safe, and a permission the description denies ("Does not make arbitrary HTTP requests.") is not flagged. A file directory still does not excuse network access, or the reverse, and findings keep the first unsafe match by pattern and position.
+- SG-017, Git Setting That Runs a Program (HIGH): flags `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into a `.gitconfig` file, however many options come before `config` (#104, by @MaxonT).
+- SG-016, Certificate Checks Turned Off (MEDIUM): flags `curl -k` and `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, `npm config set strict-ssl false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `git config http.sslVerify false` and `GIT_SSL_NO_VERIFY` set to any value, which leave a download open to a swap on the network (CWE-295, OWASP AST02) (#106, by @MaxonT).
+- SG-018, Library Preloaded Into Other Programs (MEDIUM): flags `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value, `LD_LIBRARY_PATH` pointing at a temporary or download folder, and writes to `/etc/ld.so.preload` (#103).
+- `lock` preserves filesystem errors when inspecting the target on Python 3.14, instead of reporting inaccessible paths as missing (#214).
 
 ### Changed
 
+- The GitHub Action now includes findings on unreadable files (such as malformed MCP tool listings) in `risk-level`, annotations, and the job summary (#146).
 - The README explains choosing a version of the GitHub Action: `@v1` gets each new 1.x release, a pinned release such as `@v1.4.0` stays fixed, and `fail-on: none` tries a release without failing the build.
+- SG-008's checks for invisible Unicode (tag characters, variation selectors, bidirectional controls), the hidden-text pass the scanner runs before every rule, and SG-001's Chinese, Japanese and Korean checks now skip ASCII-only files and files without those characters, instead of walking every line. SG-013 skips its character-by-character `pip install -i` walk when the text has no `pip install`. On the 4 MB benchmark files SG-008 is about 35–40% faster, SG-013 about 60% faster, and a full scan 7–10% faster. What the rules detect is unchanged (#144).
+- CI tests on Python 3.13 and 3.14 as well as 3.10 to 3.12, and the package metadata lists 3.13 and 3.14 as supported (#109, by @Noblesse013).
+
+### Fixed
+
+- SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding, and so does a redirection inside a `$(...)` substitution, which belongs to the substituted command (#193, by @noahkhomer18).
 
 ## [1.4.0]
 
