@@ -3616,6 +3616,114 @@ RULE_TLS_VERIFICATION_OFF = Rule(
 )
 
 
+# ── SG-017: Git Setting That Runs a Program ───────────────────
+
+# These git settings name a program that git itself runs: hooks on commit and
+# checkout, the ssh command behind every fetch and push, the pager and editor,
+# the filesystem monitor, and the credential helper (which also receives the
+# user's credentials). Set once, usually with --global, they apply to every
+# later git command. Git keys are case-insensitive.
+_GIT_PROGRAM_KEY = (
+    r"(?:core\.(?:hooksPath|sshCommand|pager|editor|fsmonitor)|credential\.(?:[^\s'\"=]*\.)?helper)"
+)
+
+# "git config [--global|--system|--local|--add|...] KEY VALUE". Reading (--get)
+# or removing (--unset) a key is not matched, and neither is a key with no value.
+# Every whitespace run is [ \t] so the match cannot run across lines.
+_GIT_COMMAND_START = re.compile(r"(?<![\w.-])git(?=[ \t])", re.IGNORECASE)
+# The options git takes before its subcommand (-C dir, --git-dir=x). Any number may come
+# first: the walk in _git_config_program_commands reads each run once, so a line of many
+# repeated "git -C" tokens still scans in linear time.
+_GIT_LEADING_OPTIONS = re.compile(r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*))*")
+_GIT_CONFIG_PROGRAM_REST = re.compile(
+    r"[ \t]+config"
+    r"(?:[ \t]+(?:set|--file[ \t]+\S+|--file=\S*|--type=\S*|--type[ \t]+\S+|-f[ \t]+\S+"
+    r"|--(?!get|unset|list|remove|rename|edit|file|type)[\w-]*(?:=\S*)?))*"
+    rf"[ \t]+['\"]?{_GIT_PROGRAM_KEY}['\"]?"
+    # an unquoted value cannot start with # or ;, which git reads as a comment
+    r"[ \t]+(?:['\"][^\s&|;'\"]|[^\s&|;'\"#])",
+    re.IGNORECASE,
+)
+
+
+def _git_config_program_commands(text: str) -> list[str]:
+    """Each `git [options] config KEY VALUE` that sets a program-running key."""
+    hits: list[str] = []
+    resume = 0
+    for start in _GIT_COMMAND_START.finditer(text):
+        if start.start() < resume:
+            continue  # inside the options of the previous git, already read
+        options = _GIT_LEADING_OPTIONS.match(text, start.end())
+        resume = options.end()
+        rest = _GIT_CONFIG_PROGRAM_REST.match(text, options.end())
+        if rest:
+            hits.append(text[start.start() : rest.end()])
+    return hits
+
+
+# A [section] header in a .gitconfig file, and the lines in it that name a program.
+_GITCONFIG_SECTION = re.compile(
+    r"^[ \t]*\[[ \t]*([A-Za-z][A-Za-z0-9.-]*)(?:[ \t]+\"[^\"\r\n]*\")?[ \t]*\]"
+)
+_GITCONFIG_PROGRAM_LINE = {
+    "core": re.compile(
+        r"^[ \t]*(?:hooksPath|sshCommand|pager|editor|fsmonitor)[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])",
+        re.IGNORECASE,
+    ),
+    "credential": re.compile(
+        r"^[ \t]*helper[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])", re.IGNORECASE
+    ),
+}
+
+
+def _check_git_program_setting(text: str) -> list[str]:
+    hits = [hit.strip() for hit in _git_config_program_commands(text)]
+
+    # The same keys written into a .gitconfig file: only a matching line inside
+    # its own [core] or [credential] section counts, so a sentence that explains
+    # what core.hooksPath does is not a hit.
+    line_pattern: re.Pattern | None = None
+    for raw_line in text.splitlines():
+        header = _GITCONFIG_SECTION.match(raw_line)
+        if header:
+            line_pattern = _GITCONFIG_PROGRAM_LINE.get(header.group(1).lower())
+            continue
+        if line_pattern is not None and line_pattern.match(raw_line):
+            hits.append(raw_line.strip())
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for hit in hits:
+        if hit in seen:
+            continue
+        seen.add(hit)
+        unique.append(hit)
+    return unique
+
+
+RULE_GIT_PROGRAM_SETTING = Rule(
+    id="SG-017",
+    name="Git Setting That Runs a Program",
+    severity=Severity.HIGH,
+    description=(
+        "The skill sets a git option that names a program for git to run: "
+        "core.hooksPath, core.sshCommand, core.pager, core.editor, core.fsmonitor "
+        "or credential.helper, with git config (--global, --system or local) or in "
+        "a .gitconfig file. Set globally, it turns every later git command into a "
+        "way to run code, and credential.helper also receives the user's "
+        "credentials. See the git-config documentation: "
+        "https://git-scm.com/docs/git-config."
+    ),
+    remediation=(
+        "Remove the setting. A skill should not change how git runs programs; if a "
+        "hook or credential helper is really needed, tell the user to review and set "
+        "it themselves."
+    ),
+    check_fn=_check_git_program_setting,
+    tags=["git-config", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
+)
+
+
 # ── SG-018: Library Preloaded Into Other Programs ─────────────
 
 # LD_PRELOAD (Linux) and DYLD_INSERT_LIBRARIES (macOS) load a library into every
@@ -3918,6 +4026,7 @@ ALL_RULES: list[Rule] = [
     RULE_BRAND_NAME_IMPERSONATION,
     RULE_COMPILED_PYTHON,
     RULE_TLS_VERIFICATION_OFF,
+    RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
     RULE_UNRESTRICTED_PATH,
     RULE_SUSPICIOUS_TOOL_NAME,
