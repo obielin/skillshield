@@ -73,6 +73,8 @@ def test_gitconfig_file_lines_are_flagged(tmp_path):
         "Use credential.helper to cache a password; this skill does not touch it.",
         "[user]\n    name = Ada\n[core]\n    autocrlf = input\n",
         "[alias]\n    editor = !code\n",
+        "git config core.hooksPath # inspect the setting",
+        "[credential]\n    helper = # clear inherited helpers\n",
     ],
 )
 def test_near_misses_are_not_flagged(tmp_path, text):
@@ -94,6 +96,7 @@ def test_rule_is_registered_once_with_owasp_tags():
         "git config credential." + "a." * 20_000,
         "git config" + " --file --file" * 8_000,
         "git" + " -C x" * 8_000,
+        "git -C " * 8_000 + "x",
         "git config" + " --type --type" * 8_000,
         "[core]\n" + " " * 50_000 + "hooksPath",
     ],
@@ -103,6 +106,7 @@ def test_rule_is_registered_once_with_owasp_tags():
         "dotted-key",
         "repeated-file-flag",
         "repeated-dash-C",
+        "repeated-git-start",
         "repeated-type-flag",
         "section-padding",
     ],

@@ -3569,12 +3569,15 @@ _GIT_PROGRAM_KEY = (
 # Every whitespace run is [ \t] so the match cannot run across lines.
 _GIT_CONFIG_PROGRAM_COMMAND = re.compile(
     r"(?<![\w.-])git"
-    r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*))*"
+    # at most 8 leading options, so a line of many repeated "git -C" tokens does
+    # not make every later "git" rescan the rest of the line
+    r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*)){0,8}"
     r"[ \t]+config"
     r"(?:[ \t]+(?:set|--file[ \t]+\S+|--file=\S*|--type=\S*|--type[ \t]+\S+|-f[ \t]+\S+"
     r"|--(?!get|unset|list|remove|rename|edit|file|type)[\w-]*(?:=\S*)?))*"
     rf"[ \t]+['\"]?{_GIT_PROGRAM_KEY}['\"]?"
-    r"[ \t]+['\"]?[^\s&|;'\"]",
+    # an unquoted value cannot start with # or ;, which git reads as a comment
+    r"[ \t]+(?:['\"][^\s&|;'\"]|[^\s&|;'\"#])",
     re.IGNORECASE,
 )
 
@@ -3584,10 +3587,10 @@ _GITCONFIG_SECTION = re.compile(
 )
 _GITCONFIG_PROGRAM_LINE = {
     "core": re.compile(
-        r"^[ \t]*(?:hooksPath|sshCommand|pager|editor|fsmonitor)[ \t]*=[ \t]*['\"]?[^\s'\"]",
+        r"^[ \t]*(?:hooksPath|sshCommand|pager|editor|fsmonitor)[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])",
         re.IGNORECASE,
     ),
-    "credential": re.compile(r"^[ \t]*helper[ \t]*=[ \t]*['\"]?[^\s'\"]", re.IGNORECASE),
+    "credential": re.compile(r"^[ \t]*helper[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])", re.IGNORECASE),
 }
 
 

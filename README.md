@@ -42,7 +42,7 @@ An agent skill is a file of instructions or code that an AI agent loads and foll
 - Snyk's ToxicSkills study scanned 3,984 skills from ClawHub and skills.sh. 534 skills (13.4%) had at least one critical issue. 1,467 skills had at least one security issue. Snyk confirmed 76 malicious payloads. [[2]](#sources)
 - The OWASP Agentic Skills Top 10 lists Malicious Skills as AST01 and Supply Chain Compromise as AST02. [[3]](#sources)
 
-skillshield checks skill files for these patterns with 16 rules. It runs locally and needs no network access.
+skillshield checks skill files for these patterns with 20 rules. It runs locally and needs no network access.
 
 ---
 
@@ -434,7 +434,7 @@ and never calls a tool: the scan works offline and sends nothing.
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 
-That is 5 CRITICAL rules, 10 HIGH rules, 3 MEDIUM rules and 1 LOW rule (19 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 5 CRITICAL rules, 11 HIGH rules, 3 MEDIUM rules and 1 LOW rule (20 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text hidden behind
@@ -717,7 +717,7 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as SG-011, points at line 1.
-- The rule list in the log always holds all 16 rules.
+- The rule list in the log always holds all 20 rules.
 - Files the scan did not open are listed in `runs[0].properties.unscanned`. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
 
 ---
@@ -807,7 +807,7 @@ It takes the settings above as environment variables (`SKILLSHIELD_PATHS`, `SKIL
 
 A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings).
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 16 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 20 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
