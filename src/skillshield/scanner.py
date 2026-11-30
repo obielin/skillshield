@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from bisect import bisect_right
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -277,7 +278,15 @@ _MAX_TOTAL_BASE64_CHARS = 1024 * 1024
 _MIN_PRINTABLE_RATIO = 0.85
 
 
-def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
+@dataclass
+class _Base64Budget:
+    total: int = 0
+    payloads: dict[str, str | None] = field(default_factory=dict)
+
+
+def _decode_base64_payloads(
+    text: str, budget: _Base64Budget | None = None, *, reuse_cached: bool = False
+) -> tuple[list[tuple[str, int]], str]:
     """Decode the Base64 runs in text that hold mostly printable UTF-8 text.
 
     Returns the decoded payloads with the line each one starts on, and a warning naming what was
@@ -287,7 +296,8 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
     decoded_payloads: list[tuple[str, int]] = []
     skipped: list[str] = []
     oversized = 0
-    total_encoded_chars = 0
+    if budget is None:
+        budget = _Base64Budget()
 
     # Newline positions once, for the line of each payload.
     newline_positions = [i for i, char in enumerate(text) if char == "\n"]
@@ -307,9 +317,15 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
             oversized += 1
             continue
 
+        if reuse_cached and encoded in budget.payloads:
+            cached = budget.payloads[encoded]
+            if cached is not None:
+                decoded_payloads.append((cached, line_number))
+            continue
+
         # The total limit is checked before decoding another payload, so many payloads just
         # under the size limit cannot exhaust CPU time.
-        if total_encoded_chars + len(encoded) > _MAX_TOTAL_BASE64_CHARS:
+        if budget.total + len(encoded) > _MAX_TOTAL_BASE64_CHARS:
             skipped.append(
                 f"Base64 decoding stopped at line {line_number}, because the aggregate limit of "
                 f"{_MAX_TOTAL_BASE64_CHARS:,} characters was reached; later payloads were not "
@@ -317,7 +333,8 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
             )
             break
 
-        total_encoded_chars += len(encoded)
+        budget.total += len(encoded)
+        budget.payloads[encoded] = None
 
         try:
             decoded_bytes = base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
@@ -331,6 +348,7 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
 
         printable_count = sum(char.isprintable() or char in "\r\n\t" for char in decoded)
         if printable_count / len(decoded) >= _MIN_PRINTABLE_RATIO:
+            budget.payloads[encoded] = decoded
             decoded_payloads.append((decoded, line_number))
 
     if oversized > 1:
@@ -380,7 +398,12 @@ class SkillScanner:
         self._severity_order = list(Severity)
 
     def scan_text(
-        self, text: str, name: str = "skill", listing: ToolListing | None = None
+        self,
+        text: str,
+        name: str = "skill",
+        listing: ToolListing | None = None,
+        *,
+        _base64_budget: _Base64Budget | None = None,
     ) -> SkillScanResult:
         """
         Scan a skill provided as plain text.
@@ -404,8 +427,10 @@ class SkillScanner:
         # only flag the encoding again. A match in decoded text joins that rule's one finding,
         # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
         # Decoding runs whenever SG-008 is in the rule set, even below the reporting severity.
+        reuse_cached = _base64_budget is not None
+        budget = _base64_budget if _base64_budget is not None else _Base64Budget()
         if any(rule.id == "SG-008" for rule in self.rules):
-            decoded, scan_warning = _decode_base64_payloads(text)
+            decoded, scan_warning = _decode_base64_payloads(text, budget, reuse_cached=reuse_cached)
         else:
             decoded, scan_warning = [], ""
 
@@ -464,6 +489,53 @@ class SkillScanner:
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
             findings.append(Finding(rule=rule, snippets=snippets, line_numbers=line_numbers))
+
+        if listing is not None:
+            # JSON strings have already been decoded by the listing parser. Scan fields
+            # independently so unrelated schema values cannot combine into an instruction.
+            # Every text rule, so a rule added later reads tool fields too; listing rules
+            # (listing_fn) already read the parsed tools.
+            text_rules = [r for r in self.rules if r.listing_fn is None]
+            field_scanner = SkillScanner(rules=text_rules, min_severity=self.min_severity)
+            # JSON escapes can hide a Base64 run from the raw scan. Share its budget
+            # and reuse decoded candidates, so fields neither reset the limit nor
+            # decode ordinary raw payloads a second time.
+            by_rule = {finding.rule_id: finding for finding in findings}
+            # The same text in many fields (a repeated enum value) is scanned once.
+            field_results: dict[str, SkillScanResult] = {}
+            for tool in listing.tools:
+                values = [tool.name, tool.description, tool.input_schema]
+                tool_hits: dict[str, tuple[Rule, list[str]]] = {}
+                while values:
+                    value = values.pop()
+                    if isinstance(value, dict):
+                        values.extend(value.values())
+                    elif isinstance(value, list):
+                        values.extend(value)
+                    elif isinstance(value, str):
+                        # These invisible separators can split words after JSON decoding.
+                        readable = value.translate(
+                            dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+                        )
+                        field_result = field_results.get(readable)
+                        if field_result is None:
+                            field_result = field_scanner.scan_text(readable, _base64_budget=budget)
+                            field_results[readable] = field_result
+                        if not field_result.scan_complete:
+                            scan_warning = scan_warning or field_result.scan_warning
+                        for hit in field_result.findings:
+                            _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
+                            snippets.extend(s for s in hit.snippets if s not in snippets)
+                for rule_id, (rule, snippets) in tool_hits.items():
+                    finding = by_rule.get(rule_id)
+                    if finding is None:
+                        finding = Finding(rule=rule, snippets=[], line_numbers=[])
+                        findings.append(finding)
+                        by_rule[rule_id] = finding
+                    # Prefer the tool-labelled version of evidence also found in raw JSON.
+                    finding.snippets = [s for s in finding.snippets if s not in snippets]
+                    finding.snippets.extend(f"[tool {tool.name!r}] {s}" for s in snippets)
+                    finding.line_numbers = sorted(set(finding.line_numbers) | {tool.line})
 
         score = _compute_risk_score(findings)
         level = _risk_level(score, findings)
