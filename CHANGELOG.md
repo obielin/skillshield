@@ -10,6 +10,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- The GitHub Action now includes findings on unreadable files (such as malformed MCP tool listings) in `risk-level`, annotations, and the job summary (#146).
 - The README explains choosing a version of the GitHub Action: `@v1` gets each new 1.x release, a pinned release such as `@v1.4.0` stays fixed, and `fail-on: none` tries a release without failing the build.
 - SG-008's checks for invisible Unicode (tag characters, variation selectors, bidirectional controls), the hidden-text pass the scanner runs before every rule, and SG-001's Chinese, Japanese and Korean checks now skip ASCII-only files and files without those characters, instead of walking every line. SG-013 skips its character-by-character `pip install -i` walk when the text has no `pip install`. On the 4 MB benchmark files SG-008 is about 35–40% faster, SG-013 about 60% faster, and a full scan 7–10% faster. What the rules detect is unchanged (#144).
 - CI tests on Python 3.13 and 3.14 as well as 3.10 to 3.12, and the package metadata lists 3.13 and 3.14 as supported (#109, by @Noblesse013).
