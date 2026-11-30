@@ -11,8 +11,9 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
+from heapq import merge
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import urlparse
 
 from skillshield.mcp import McpTool, ToolListing
@@ -3571,11 +3572,25 @@ _OVERBROAD_PERMISSION_PATTERNS = [
 # The last three patterns describe network access; the rest describe file access.
 _NETWORK_PERMISSION_PATTERN_INDICES = frozenset({4, 5, 6})
 
-# A scope is read from the clause that follows a match. The clause stops at a
-# sentence mark, semicolon or newline. "and", "or" and "but" split the clause into
-# operations so a shared-verb resource continuation can be checked separately.
-_SCOPE_CLAUSE_BOUNDARY = re.compile(r"[.;\n]")
-_COORDINATING_WORD = re.compile(r"\b(?:and|or|but)\b", re.IGNORECASE)
+# A scope is read from the wording that follows a match. It stops at a sentence
+# mark, semicolon or newline, at a comma or coordinating word, or where the next
+# independent operation starts. A comma or coordinator can also carry a shared-verb
+# resource continuation, which is checked separately.
+_BOUNDARY_TOKEN = re.compile(
+    r"(?P<hard>[.!?;\n])|(?P<connector>,|\b(?:and|or|but|then)\b)",
+    re.IGNORECASE,
+)
+
+# An independent operation can follow another with only whitespace, so the verbs that
+# introduce the seven permission patterns also mark where it starts. A determiner before
+# one of these words marks a noun ("the list of folders"), not an operation.
+_OPERATION_VERB = re.compile(
+    r"(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!its )(?<!our )(?<!your )(?<!their )"
+    r"\b(?:read|reads|reading|write|writes|writing|delete|deletes|deleting|"
+    r"list|lists|listing|access|accesses|accessing|connect|connects|connecting|"
+    r"query|queries|querying|make|makes|making)\b",
+    re.IGNORECASE,
+)
 
 # A file scope must name the container of the files, so a nearby "within 30 seconds"
 # or "on the system" does not count. A network scope must name a network allowlist,
@@ -3632,53 +3647,163 @@ _RESOURCE_CONTINUATION = re.compile(
 )
 
 
-def _scope_clause_after(text: str, match: re.Match) -> str:
-    """Return the local postfix clause that can scope one pattern match."""
-    clause = text[match.end() :]
-    boundary = _SCOPE_CLAUSE_BOUNDARY.search(clause)
-    if boundary:
-        clause = clause[: boundary.start()]
-    return clause
+def _boundary_event(match: re.Match) -> tuple[int, int, str, int, re.Match | None]:
+    """Turn a delimiter or connector match into a scan event."""
+    if match.group("hard") is not None:
+        kind = "hard"
+    elif match.group(0) == ",":
+        kind = "comma"
+    else:
+        kind = "connector"
+    return (match.start(), 11, kind, match.end(), None)
 
 
-def _has_positive_scope(clause: str, *, network: bool) -> bool:
-    """Whether a clause has a resource-appropriate scope not preceded by negation."""
-    scope = _NETWORK_RESOURCE_SCOPE if network else _FILE_RESOURCE_SCOPE
-    for scope_match in scope.finditer(clause):
-        if not _SCOPE_NEGATION.search(clause[: scope_match.start()]):
-            return True
-    return False
+def _permission_event_stream(
+    index: int, matches: list[re.Match]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission events for one pattern with the pattern index bound eagerly."""
+    return ((match.start(), index, "permission", match.end(), match) for match in matches)
 
 
-def _match_has_resource_scope(text: str, match: re.Match, *, network: bool) -> bool:
-    """Whether this match and any shared-object continuation are both bounded."""
-    parts = _COORDINATING_WORD.split(_scope_clause_after(text, match))
-    if not _has_positive_scope(parts[0], network=network):
-        return False
-    for part in parts[1:]:
-        if any(pattern.search(part) for pattern in _OVERBROAD_PERMISSION_PATTERNS):
+def _permission_events(
+    text: str, pattern_matches: list[list[re.Match]]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission, scope, boundary and action events in text order."""
+    streams: list[Iterator[tuple[int, int, str, int, re.Match | None]]] = []
+    for index, matches in enumerate(pattern_matches):
+        streams.append(_permission_event_stream(index, matches))
+
+    def stream(
+        pattern: re.Pattern, priority: int, kind: str
+    ) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+        return (
+            (match.start(), priority, kind, match.end(), None) for match in pattern.finditer(text)
+        )
+
+    streams.extend(
+        [
+            stream(_FILE_RESOURCE_SCOPE, 7, "file_scope"),
+            stream(_NETWORK_RESOURCE_SCOPE, 8, "network_scope"),
+            stream(_RESOURCE_CONTINUATION, 9, "continuation"),
+            stream(_SCOPE_NEGATION, 10, "negation"),
+            (_boundary_event(match) for match in _BOUNDARY_TOKEN.finditer(text)),
+            stream(_OPERATION_VERB, 12, "verb"),
+        ]
+    )
+    return merge(*streams)
+
+
+def _best_unsafe_permission(text: str) -> re.Match | None:
+    """Return the highest-priority unsafe permission match, or ``None`` if bounded."""
+    pattern_matches = [list(pattern.finditer(text)) for pattern in _OVERBROAD_PERMISSION_PATTERNS]
+    if not any(pattern_matches):
+        return None
+
+    best_key: tuple[int, int] | None = None
+    best_match: re.Match | None = None
+    active = False
+    origin_index = 0
+    origin_match: re.Match | None = None
+    network = False
+    segment_start = 0
+    scope_ok = False
+    negation_seen = False
+    origin_unsafe = False
+    pending = ""
+    pending_end = 0
+
+    def close_origin() -> None:
+        nonlocal active, best_key, best_match, pending
+        if not active:
+            pending = ""
+            return
+        if (origin_unsafe or not scope_ok) and origin_match is not None:
+            key = (origin_index, origin_match.start())
+            if best_key is None or key < best_key:
+                best_key = key
+                best_match = origin_match
+        active = False
+        pending = ""
+
+    scope_end = 0
+    for start, priority, kind, end, match in _permission_events(text, pattern_matches):
+        # Words inside a permission match or a resource continuation are not events.
+        if active and start < segment_start:
             continue
-        if _RESOURCE_CONTINUATION.search(part) and not _has_positive_scope(part, network=network):
-            return False
-    return True
+        # A scope phrase can contain a word that also introduces an operation
+        # ("on the approved list"); the noun phrase is not a new operation.
+        if kind == "verb" and start < scope_end:
+            continue
+
+        if pending:
+            if kind in ("comma", "connector") and pending in ("comma", "connector"):
+                # "folder, or any file" is one coordination point, not two.
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+                continue
+            adjacent = not text[pending_end:start].strip(" \t")
+            if kind == "continuation":
+                # A shared verb carries into a new resource segment with its own scope.
+                if not scope_ok:
+                    origin_unsafe = True
+                segment_start = end
+                scope_ok = False
+                negation_seen = False
+                pending = ""
+                continue
+            if kind in ("file_scope", "network_scope") and pending == "comma" and adjacent:
+                # Punctuation alone must not drop a scope that follows a comma.
+                pending = ""
+            else:
+                close_origin()
+                if kind != "permission":
+                    continue
+
+        if kind == "permission":
+            close_origin()
+            active = True
+            origin_index = priority
+            origin_match = match
+            network = priority in _NETWORK_PERMISSION_PATTERN_INDICES
+            segment_start = end
+            scope_ok = False
+            negation_seen = False
+            origin_unsafe = False
+        elif kind == "file_scope":
+            if active:
+                scope_end = end
+                if not network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "network_scope":
+            if active:
+                scope_end = end
+                if network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "negation":
+            if active:
+                negation_seen = True
+        elif kind == "hard":
+            close_origin()
+        elif kind == "comma" or kind == "connector":
+            if active:
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+        elif kind == "verb":
+            close_origin()
+
+    close_origin()
+    return best_match
 
 
 def _check_overbroad_permissions(listing: ToolListing) -> list[tuple[McpTool, str]]:
     matches = []
     for tool in listing.tools:
         text = tool.description if isinstance(tool.description, str) else ""
-        for index, pattern in enumerate(_OVERBROAD_PERMISSION_PATTERNS):
-            network = index in _NETWORK_PERMISSION_PATTERN_INDICES
-            reported = False
-            for match in pattern.finditer(text):
-                if _match_has_resource_scope(text, match, network=network):
-                    continue
-                snippet = f"Tool '{tool.name}': {match.group(0)}"
-                matches.append((tool, _escape_control_characters(snippet)))
-                reported = True
-                break
-            if reported:
-                break
+        match = _best_unsafe_permission(text)
+        if match is None:
+            continue
+        snippet = f"Tool '{tool.name}': {match.group(0)}"
+        matches.append((tool, _escape_control_characters(snippet)))
     return matches
 
 

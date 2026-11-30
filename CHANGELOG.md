@@ -10,7 +10,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- SG-102 now leaves a tool description alone when its local wording bounds the named access, such as "List all files in the given directory" or "Access any endpoint on the domain allowlist", while still flagging unrestricted access elsewhere in the same description, including a shared-verb continuation such as "Read any file in the project folder or any file on the system". A file directory does not excuse network access, or the reverse. Scope recognition is intentionally limited to common phrasings; other wording is reported rather than assumed safe.
+- SG-102 now checks each tool description in one linear pass, so a local scope no longer excuses a later independent operation after a space, coordinator, `then`, comma, semicolon, period or newline. Comma-separated scope wording and shared-verb continuations such as "Read any file in the project folder or any file in the cache folder" stay safe, while a continuation on the system is still flagged. A scope after a negation is not positive, and a valid scope before a negation stays safe. A file directory still does not excuse network access, or the reverse, and findings keep the first unsafe match by pattern and position.
 
 ### Changed
 
