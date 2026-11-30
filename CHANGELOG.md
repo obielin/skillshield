@@ -10,7 +10,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding (#193).
+- SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding, and so does a redirection inside a `$(...)` substitution, which belongs to the substituted command (#193, by @noahkhomer18).
 
 ## [1.4.0]
 

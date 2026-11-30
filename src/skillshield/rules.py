@@ -2542,6 +2542,64 @@ def _split_commands(line: str) -> list[list[tuple[str, str]]]:
     return commands
 
 
+def _substitution_end(text: str, start: int) -> int:
+    """The index just past the $(...) or `...` that starts at text[start]."""
+    if text[start] == "`":
+        end = text.find("`", start + 1)
+        return len(text) if end < 0 else end + 1
+    depth, i, quote = 0, start + 1, ""
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _substitutions(text: str) -> list[str]:
+    """The bodies of the top-level $(...) and `...` substitutions in text."""
+    bodies: list[str] = []
+    i, quote = 0, ""
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not quote:
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "`" or (ch == "$" and i + 1 < len(text) and text[i + 1] == "("):
+            end = _substitution_end(text, i)
+            open_len = 1 if ch == "`" else 2
+            close_len = 1 if end <= len(text) and text[end - 1 : end] in ("`", ")") else 0
+            bodies.append(text[i + open_len : end - close_len])
+            i = end
+            continue
+        i += 1
+    return bodies
+
+
 def _redirects_stdout_away(stage: str) -> bool:
     """Whether this command sends its standard output to a file instead of the pipe.
 
@@ -2569,6 +2627,12 @@ def _redirects_stdout_away(stage: str) -> bool:
             continue
         if ch == "\\":
             i += 2
+            continue
+        # A redirection inside $(...) or `...` belongs to the command substituted there,
+        # not to this one: `curl URL $(printf x > /dev/null) | bash` still sends the
+        # download to bash. Skip the substitution whole.
+        if ch == "`" or (ch == "$" and i + 1 < n and stage[i + 1] == "("):
+            i = _substitution_end(stage, i)
             continue
         if ch != ">":
             i += 1
@@ -2612,8 +2676,12 @@ def _is_download(stage: str, outside_quotes: str) -> bool:
         return False
     if _FETCHER.search(outside_quotes) and ("$(" in outside_quotes or "`" in outside_quotes):
         # `echo "$(curl ...)"` prints the download, it does not just name it, unless that
-        # output goes to a file: `echo "$(curl ...)" > saved.sh | bash`.
-        return not _redirects_stdout_away(stage)
+        # output goes to a file: `echo "$(curl ...)" > saved.sh | bash`, or curl's own does
+        # inside the substitution: `echo $(curl URL > saved.sh) | bash`.
+        if _redirects_stdout_away(stage):
+            return False
+        fetching = [body for body in _substitutions(stage) if _FETCHER.search(body)]
+        return not fetching or not all(_redirects_stdout_away(body) for body in fetching)
     words = outside_quotes.split()
     if words and words[0].lower() in _TEXT_PRINTERS:
         return False

