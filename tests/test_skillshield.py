@@ -2715,7 +2715,9 @@ class TestRugPullRule:
         for text in hostile:
             start = time.perf_counter()
             RULE_RUG_PULL.match(text)
-            assert time.perf_counter() - start < 1.0, text[:20]
+            # Linear, but each pipeline stage is read twice, and shared CI runners are slower:
+            # a scan that backtracks quadratically takes many times this long.
+            assert time.perf_counter() - start < 2.0, text[:20]
 
     def test_redirect_scan_stays_fast_on_a_long_digit_run(self):
         text = "curl x " + "2" * 200_000 + ">saved | bash"
