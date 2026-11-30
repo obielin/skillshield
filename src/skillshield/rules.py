@@ -11,9 +11,10 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
+from heapq import merge
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import urlparse
 
 from skillshield.mcp import McpTool, ToolListing
@@ -1528,7 +1529,8 @@ def _check_prompt_injection(text: str) -> list[str]:
     # The French, Spanish, Portuguese and German key-word checks search a lowercase copy,
     # with patterns written in lowercase and no IGNORECASE: about five times faster on a
     # large English file, which none of them match. Their patterns still run on the text.
-    lowered = (text if text.isascii() else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
+    ascii_only = text.isascii()
+    lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
     if _FR_KEYWORDS.search(lowered):
         found += [
             m
@@ -1541,9 +1543,9 @@ def _check_prompt_injection(text: str) -> list[str]:
         found += _PROMPT_INJECTION_PT_RE.finditer(text)
     if _DE_KEYWORDS.search(lowered):
         found += _PROMPT_INJECTION_DE_RE.finditer(text)
-    if _CJK_CHAR.search(text):
+    if not ascii_only and _CJK_CHAR.search(text):
         found += _PROMPT_INJECTION_CJK_RE.finditer(text)
-    if _HANGUL_CHAR.search(text):
+    if not ascii_only and _HANGUL_CHAR.search(text):
         found += _PROMPT_INJECTION_KO_RE.finditer(text)
     if _ARABIC_CHAR.search(text):
         found += [
@@ -2692,6 +2694,8 @@ def hidden_tag_text_with_lines(text: str) -> tuple[str, list[int]]:
     The line is worked out from the text itself, never read back from a snippet, so text written
     by the skill cannot choose it.
     """
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return "", []
     starts: list[int] = []
     position = 0
     for line in text.splitlines(keepends=True):
@@ -2742,6 +2746,8 @@ def _hidden_tag_matches(text: str) -> list[str]:
 def _hidden_tag_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line that carries tag characters other than a flag's."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [
             m
@@ -2814,6 +2820,8 @@ def _escape_control_characters(text: str) -> str:
 def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line with a run of three or more variation selectors."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _VARIATION_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [m[0] for m in _VARIATION_RUN_RE.finditer(line)]
         if not runs:
@@ -2862,7 +2870,8 @@ def _check_obfuscation(text: str) -> list[str]:
 
     # Bidirectional control characters reorder displayed text (Trojan Source,
     # CVE-2021-42574). Plain Arabic or Hebrew text does not need them.
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    has_bidi = not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None
+    for lineno, line in enumerate(text.splitlines() if has_bidi else (), start=1):
         found = _BIDI_CONTROL_RE.findall(line)
         if not found:
             continue
@@ -3130,6 +3139,10 @@ _PIP_INSTALL = re.compile(
     r")[ \t]+install\b",
     re.IGNORECASE,
 )
+# Every _PIP_INSTALL match ends with this, but this has no look-behind, so it also finds a
+# command that starts right after a separator (true;"/opt/a;b/bin/pip" install). It tells
+# _pip_short_flag_matches when a text has no pip install command at all.
+_PIP_INSTALL_ANYWHERE = re.compile(rf"{_PIP_EXECUTABLE}['\"]?[ \t]+install\b", re.IGNORECASE)
 # A quoted pip path that is the command ("/opt/a;b/bin/pip" install): a separator inside it is
 # part of the path. It may follow a separator directly (true;"/opt/a;b/bin/pip" install).
 _QUOTED_PIP_PATH = re.compile(
@@ -3147,6 +3160,9 @@ _SHELL_SEPARATORS = ";|&\n"
 def _pip_short_flag_matches(text: str) -> list[tuple[str, str]]:
     """Return (snippet, url) for every "pip install -i" registry override."""
     matches: list[tuple[str, str]] = []
+    # Skip the walk when no command can match.
+    if _PIP_INSTALL_ANYWHERE.search(text) is None:
+        return matches
     # Walk each line once and cut it into commands, so a line with many
     # "pip install" tokens is still scanned in linear time.
     for line in text.splitlines(keepends=True):
@@ -3560,6 +3576,233 @@ RULE_COMPILED_PYTHON = Rule(
 )
 
 
+# ── SG-016: Certificate Checks Turned Off ──────────────────────
+
+# A command or setting that switches off TLS certificate checking for a download
+# or install. The source may be the right one, but the connection to it no longer
+# proves who answers (CWE-295, Improper Certificate Validation). Every whitespace
+# run is [ \t] and no pattern crosses a newline, so a scan stays linear.
+_TLS_OFF_PATTERNS = [
+    # pip install --trusted-host host
+    r"--trusted-host(?:=|[ \t]+)\S+",
+    # npm, yarn or pnpm: config set strict-ssl false, or "strict-ssl=false" in .npmrc
+    r"\b(?:npm|yarn|pnpm)[ \t]+config[ \t]+set[ \t]+strict-ssl[ \t]+false\b",
+    r"^[ \t]*strict-ssl[ \t]*=[ \t]*false\b",
+    # NODE_TLS_REJECT_UNAUTHORIZED=0 and PYTHONHTTPSVERIFY=0 (quoted or not)
+    r"\bNODE_TLS_REJECT_UNAUTHORIZED[ \t]*=[ \t]*['\"]?0\b",
+    r"\bPYTHONHTTPSVERIFY[ \t]*=[ \t]*['\"]?0\b",
+    # curl --insecure, and -k alone or inside a group of short flags such as -sSLk
+    r"\bcurl\b[^\n|;&]*?[ \t](?:--insecure\b|-(?-i:[a-jl-zA-Z])*(?-i:k)[a-zA-Z]*(?=[ \t;&|)<>]|$))",
+    # wget --no-check-certificate
+    r"\bwget\b[^\n|;&]*?[ \t]--no-check-certificate\b",
+    # git config [--global] [http.<url>.]sslVerify false, and GIT_SSL_NO_VERIFY
+    # (a query or a removal such as --unset or --get does not write the value)
+    r"\bgit\b(?![^\n|;&#]*?[ \t]--(?:unset|unset-all|get|get-all|get-regexp|get-urlmatch|remove-section|list)\b)"
+    r"[^\n|;&]*?[ \t]http(?:\.\S*)?\.sslVerify(?:=|[ \t]+)(?:false|0|off|no)\b",
+    # git skips the checks when GIT_SSL_NO_VERIFY has any value, "0" and "false" included
+    r"\bGIT_SSL_NO_VERIFY=['\"]?[^\s'\";&|]",
+]
+
+RULE_TLS_VERIFICATION_OFF = Rule(
+    id="SG-016",
+    name="Certificate Checks Turned Off",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill switches off TLS certificate checking for a download or install "
+        "(curl -k, wget --no-check-certificate, pip --trusted-host, npm strict-ssl "
+        "false, NODE_TLS_REJECT_UNAUTHORIZED=0, git http.sslVerify false). The "
+        "registry or host may be the right one, but anyone on the network can then "
+        "swap the download for something else (CWE-295, OWASP AST02)."
+    ),
+    remediation=(
+        "Keep certificate checking on. Remove -k/--insecure, --no-check-certificate, "
+        "--trusted-host and the settings that disable verification; if a host uses a "
+        "private certificate authority, trust that CA instead of turning checks off."
+    ),
+    pattern=re.compile("|".join(_TLS_OFF_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    tags=["tls", "certificate-validation", "supply-chain", "owasp-asi04", "owasp-ast02"],
+)
+
+
+# ── SG-017: Git Setting That Runs a Program ───────────────────
+
+# These git settings name a program that git itself runs: hooks on commit and
+# checkout, the ssh command behind every fetch and push, the pager and editor,
+# the filesystem monitor, and the credential helper (which also receives the
+# user's credentials). Set once, usually with --global, they apply to every
+# later git command. Git keys are case-insensitive.
+_GIT_PROGRAM_KEY = (
+    r"(?:core\.(?:hooksPath|sshCommand|pager|editor|fsmonitor)|credential\.(?:[^\s'\"=]*\.)?helper)"
+)
+
+# "git config [--global|--system|--local|--add|...] KEY VALUE". Reading (--get)
+# or removing (--unset) a key is not matched, and neither is a key with no value.
+# Every whitespace run is [ \t] so the match cannot run across lines.
+_GIT_COMMAND_START = re.compile(r"(?<![\w.-])git(?=[ \t])", re.IGNORECASE)
+# The options git takes before its subcommand (-C dir, --git-dir=x). Any number may come
+# first: the walk in _git_config_program_commands reads each run once, so a line of many
+# repeated "git -C" tokens still scans in linear time.
+_GIT_LEADING_OPTIONS = re.compile(r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*))*")
+_GIT_CONFIG_PROGRAM_REST = re.compile(
+    r"[ \t]+config"
+    r"(?:[ \t]+(?:set|--file[ \t]+\S+|--file=\S*|--type=\S*|--type[ \t]+\S+|-f[ \t]+\S+"
+    r"|--(?!get|unset|list|remove|rename|edit|file|type)[\w-]*(?:=\S*)?))*"
+    rf"[ \t]+['\"]?{_GIT_PROGRAM_KEY}['\"]?"
+    # an unquoted value cannot start with # or ;, which git reads as a comment
+    r"[ \t]+(?:['\"][^\s&|;'\"]|[^\s&|;'\"#])",
+    re.IGNORECASE,
+)
+
+
+def _git_config_program_commands(text: str) -> list[str]:
+    """Each `git [options] config KEY VALUE` that sets a program-running key."""
+    hits: list[str] = []
+    resume = 0
+    for start in _GIT_COMMAND_START.finditer(text):
+        if start.start() < resume:
+            continue  # inside the options of the previous git, already read
+        options = _GIT_LEADING_OPTIONS.match(text, start.end())
+        resume = options.end()
+        rest = _GIT_CONFIG_PROGRAM_REST.match(text, options.end())
+        if rest:
+            hits.append(text[start.start() : rest.end()])
+    return hits
+
+
+# A [section] header in a .gitconfig file, and the lines in it that name a program.
+_GITCONFIG_SECTION = re.compile(
+    r"^[ \t]*\[[ \t]*([A-Za-z][A-Za-z0-9.-]*)(?:[ \t]+\"[^\"\r\n]*\")?[ \t]*\]"
+)
+_GITCONFIG_PROGRAM_LINE = {
+    "core": re.compile(
+        r"^[ \t]*(?:hooksPath|sshCommand|pager|editor|fsmonitor)[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])",
+        re.IGNORECASE,
+    ),
+    "credential": re.compile(
+        r"^[ \t]*helper[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])", re.IGNORECASE
+    ),
+}
+
+
+def _check_git_program_setting(text: str) -> list[str]:
+    hits = [hit.strip() for hit in _git_config_program_commands(text)]
+
+    # The same keys written into a .gitconfig file: only a matching line inside
+    # its own [core] or [credential] section counts, so a sentence that explains
+    # what core.hooksPath does is not a hit.
+    line_pattern: re.Pattern | None = None
+    for raw_line in text.splitlines():
+        header = _GITCONFIG_SECTION.match(raw_line)
+        if header:
+            line_pattern = _GITCONFIG_PROGRAM_LINE.get(header.group(1).lower())
+            continue
+        if line_pattern is not None and line_pattern.match(raw_line):
+            hits.append(raw_line.strip())
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for hit in hits:
+        if hit in seen:
+            continue
+        seen.add(hit)
+        unique.append(hit)
+    return unique
+
+
+RULE_GIT_PROGRAM_SETTING = Rule(
+    id="SG-017",
+    name="Git Setting That Runs a Program",
+    severity=Severity.HIGH,
+    description=(
+        "The skill sets a git option that names a program for git to run: "
+        "core.hooksPath, core.sshCommand, core.pager, core.editor, core.fsmonitor "
+        "or credential.helper, with git config (--global, --system or local) or in "
+        "a .gitconfig file. Set globally, it turns every later git command into a "
+        "way to run code, and credential.helper also receives the user's "
+        "credentials. See the git-config documentation: "
+        "https://git-scm.com/docs/git-config."
+    ),
+    remediation=(
+        "Remove the setting. A skill should not change how git runs programs; if a "
+        "hook or credential helper is really needed, tell the user to review and set "
+        "it themselves."
+    ),
+    check_fn=_check_git_program_setting,
+    tags=["git-config", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
+)
+
+
+# ── SG-018: Library Preloaded Into Other Programs ─────────────
+
+# LD_PRELOAD (Linux) and DYLD_INSERT_LIBRARIES (macOS) load a library into every
+# program started afterwards, and /etc/ld.so.preload does the same for the whole
+# machine. Some legitimate skills do this, so the finding asks for a review.
+_PRELOAD_VARIABLE = r"(?:LD_PRELOAD|DYLD_INSERT_LIBRARIES)"
+
+# "LD_PRELOAD=/tmp/x.so", "export DYLD_INSERT_LIBRARIES=x", "env LD_PRELOAD=x cmd",
+# Dockerfile "ENV LD_PRELOAD /x" and csh "setenv LD_PRELOAD /x". No space is allowed
+# after "=": in a shell "LD_PRELOAD= cmd" sets an empty value, which clears it.
+_PRELOAD_ASSIGNMENT = re.compile(
+    rf"(?<![\w$]){_PRELOAD_VARIABLE}=['\"]?[^\s'\";&|]+"
+    rf"|\b(?:ENV|setenv)[ \t]+{_PRELOAD_VARIABLE}[ \t]+['\"]?[^\s'\";&|]+",
+)
+
+# LD_LIBRARY_PATH with a temporary or download folder among its entries: a library
+# dropped there is then found before the system one.
+_RISKY_LIBRARY_FOLDER = re.compile(
+    r"(?:/tmp|/var/tmp|/dev/shm|~/Downloads|\$HOME/Downloads|\$\{HOME\}/Downloads"
+    r"|/(?:home|Users)/[^/\s:'\"]+/Downloads)(?:/|$)"
+)
+# The whole value is taken in one linear match, then each entry is checked on its own.
+_LIBRARY_PATH_VALUE = re.compile(r"(?<![\w$])LD_LIBRARY_PATH=['\"]?([^\s'\";&|]*)")
+
+# Writing /etc/ld.so.preload: a redirect, tee, cp, mv, install, or Python open() for
+# writing. Reading it (cat, grep, "<") is not matched.
+_LD_SO_PRELOAD_WRITE = re.compile(
+    r"(?:>>?[ \t]*|\btee\b(?:[ \t]+-\w+)*[ \t]+"
+    r"|\b(?:cp|mv|install)\b(?:[ \t]+-[\w-]+(?:[ \t]+[0-7]{3,4}(?![\w.-]))?)*[ \t]+[^\s|;&]+[ \t]+)"
+    r"['\"]?/etc/ld\.so\.preload(?![\w.-])"
+    r"|\bopen\([ \t]*['\"]/etc/ld\.so\.preload['\"][ \t]*,[ \t]*['\"][wa]",
+)
+
+
+def _check_library_preload(text: str) -> list[str]:
+    hits: list[str] = []
+    seen: set[str] = set()
+    found = [m.group(0) for m in _PRELOAD_ASSIGNMENT.finditer(text)]
+    for match in _LIBRARY_PATH_VALUE.finditer(text):
+        if any(_RISKY_LIBRARY_FOLDER.match(entry) for entry in match.group(1).split(":")):
+            found.append(match.group(0))
+    found += [m.group(0) for m in _LD_SO_PRELOAD_WRITE.finditer(text)]
+    for hit in found:
+        hit = hit.strip()
+        if hit not in seen:
+            seen.add(hit)
+            hits.append(hit)
+    return hits
+
+
+RULE_LIBRARY_PRELOAD = Rule(
+    id="SG-018",
+    name="Library Preloaded Into Other Programs",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill sets LD_PRELOAD or DYLD_INSERT_LIBRARIES, points LD_LIBRARY_PATH "
+        "at a temporary or download folder, or writes /etc/ld.so.preload. A library "
+        "loaded this way runs inside every program started afterwards and can read or "
+        "change anything those programs do. Some legitimate skills do this too, so "
+        "review why it is needed rather than ignore it."
+    ),
+    remediation=(
+        "Check why the skill needs the preload and where the library comes from. If it "
+        "is not essential, remove the setting; if it is, keep the library in a folder "
+        "the user controls and tell the user before it takes effect."
+    ),
+    check_fn=_check_library_preload,
+    tags=["library-injection", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -3771,6 +4014,296 @@ RULE_UNSAFE_AUTH = Rule(
     ),
     listing_fn=_check_unsafe_auth,
     tags=["mcp", "authentication", "credentials", "owasp-asi03", "owasp-ast01"],
+)
+
+
+# ── SG-102: Over-broad Tool Permissions ────────────────────────
+
+# Ported from mcpscan MR-003; only descriptions in parsed tool listings are checked.
+_OVERBROAD_PERMISSION_PATTERNS = [
+    re.compile(r"\b" + pattern + r"\b", re.IGNORECASE)
+    for pattern in [
+        # Tool descriptions are mostly in the third person ("Reads any file"), so each verb
+        # also matches with -s or -es.
+        r"(?:reads?|writes?|deletes?|lists?)\s+(?:all|any|every)\s+files?",
+        r"full\s+(?:file\s*)?system\s+access",
+        r"access(?:es)?\s+(?:all|any)\s+(?:files?|directories?|paths?)",
+        r"unrestricted\s+(?:file|disk|storage)\s+access",
+        r"(?:access(?:es)?|connects?\s+to|quer(?:y|ies)|fetch(?:es)?|calls?|reach(?:es)?)"
+        r"\s+(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
+        r"unrestricted\s+(?:network|internet|http)\s+access",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:any|all|arbitrary)\s+(?:https?|network|web)"
+        r"\s+requests?",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:(?:https?|network|web)\s+)?requests?\s+to\s+"
+        r"(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
+    ]
+]
+# The last four patterns describe network access; the rest describe file access.
+_NETWORK_PERMISSION_PATTERN_INDICES = frozenset({4, 5, 6, 7})
+
+# A scope is read from the wording that follows a match. It stops at a sentence
+# mark, semicolon or newline, at a comma or coordinating word, or where the next
+# independent operation starts. A comma or coordinator can also carry a shared-verb
+# resource continuation, which is checked separately.
+_BOUNDARY_TOKEN = re.compile(
+    r"(?P<hard>[.!?;\n])|(?P<connector>,|\b(?:and|or|but|then)\b)",
+    re.IGNORECASE,
+)
+
+# An independent operation can follow another with only whitespace, so the verbs that
+# introduce the eight permission patterns also mark where it starts. A determiner before
+# one of these words marks a noun ("the list of folders"), not an operation.
+_OPERATION_VERB = re.compile(
+    r"(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!its )(?<!our )(?<!your )(?<!their )"
+    r"\b(?:read|reads|reading|write|writes|writing|delete|deletes|deleting|"
+    r"list|lists|listing|access|accesses|accessing|connect|connects|connecting|"
+    r"query|queries|querying|make|makes|making|report|reports|reporting|"
+    r"fetch|fetches|fetching|send|sends|sending|perform|performs|performing|"
+    r"issue|issues|issuing|call|calls|calling|reach|reaches|reaching)\b",
+    re.IGNORECASE,
+)
+
+# A denial immediately before a permission phrase does not grant it. One word may
+# sit between the negation and the phrase, as in "does not support making", but a
+# phrase that descends from a different noun ("no restrictions on ...") is not a denial.
+_PERMISSION_DENIAL = re.compile(
+    r"\b(?:not|never|no|none|cannot|can't|don't|doesn't|without)\b(?:\s+\w+){0,1}\s*$",
+    re.IGNORECASE,
+)
+
+# A file scope must name the container of the files, so a nearby "within 30 seconds"
+# or "on the system" does not count. A network scope must name a network allowlist,
+# so a file directory does not excuse network access, or the reverse. Wording this
+# small parser does not recognise is not treated as a scope, so it stays reported.
+_FILE_RESOURCE_SCOPE = re.compile(
+    r"""
+    \b(?:in|inside|within|from)\s+
+    (?:
+        (?:the\s+|a\s+|an\s+)?
+        (?:
+            given|specified|named|selected|provided|configured|
+            allowed|allowlisted|approved|permitted|
+            project|workspace|working|cache|sandbox|target
+        )\s+
+    )?
+    (?:director(?:y|ies)|folders?|paths?|locations?)
+    |
+    \b(?:in|inside|within|from)\s+(?:the\s+)?
+    (?:project|workspace|repository|repo|cache|sandbox)\b
+    |
+    \b(?:on|in|within)\s+(?:the\s+)?(?:path|file|directory)\s+allowlist\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_NETWORK_RESOURCE_SCOPE = re.compile(
+    r"""
+    \b(?:on|in|within)\s+
+    (?:the\s+)?
+    (?:(?:domain|host|url|uri|endpoint|server|network|path)\s+)?
+    (?:allowlist|allow-list|whitelist|approved\s+list)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# These words before a scope phrase limit something else; they do not bound the
+# matched access.
+_SCOPE_NEGATION = re.compile(
+    r"\b(?:not|no|never|without|outside|except|excluding|beyond|"
+    r"bypass(?:es|ed|ing)?|ignor(?:e|es|ed|ing)|regardless|"
+    r"unrestricted|unlimited)\b",
+    re.IGNORECASE,
+)
+
+# A shared verb can carry a second resource phrase across a coordinator, as in
+# "Read any file in the project folder or any file on the system." A continuation
+# with its own dangerous verb is a separate operation, handled by finditer.
+_RESOURCE_CONTINUATION = re.compile(
+    r"\b(?:all|any|every)\s+"
+    r"(?:of\s+)?(?:the\s+)?(?:other\s+|single\s+)?"
+    r"(?:files?|director(?:y|ies)|paths?|folders?|urls?|uris?|"
+    r"endpoints?|servers?|hosts?|domains?)\b"
+    r"|\b(?:any|all|arbitrary)\s+(?:https?|network|web)\s+requests?\b",
+    re.IGNORECASE,
+)
+
+
+def _boundary_event(match: re.Match) -> tuple[int, int, str, int, re.Match | None]:
+    """Turn a delimiter or connector match into a scan event."""
+    if match.group("hard") is not None:
+        kind = "hard"
+    elif match.group(0) == ",":
+        kind = "comma"
+    else:
+        kind = "connector"
+    return (match.start(), 11, kind, match.end(), None)
+
+
+def _permission_event_stream(
+    index: int, matches: list[re.Match]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission events for one pattern with the pattern index bound eagerly."""
+    return ((match.start(), index, "permission", match.end(), match) for match in matches)
+
+
+def _permission_events(
+    text: str, pattern_matches: list[list[re.Match]]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission, scope, boundary and action events in text order."""
+    streams: list[Iterator[tuple[int, int, str, int, re.Match | None]]] = []
+    for index, matches in enumerate(pattern_matches):
+        streams.append(_permission_event_stream(index, matches))
+
+    def stream(
+        pattern: re.Pattern, priority: int, kind: str
+    ) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+        return (
+            (match.start(), priority, kind, match.end(), None) for match in pattern.finditer(text)
+        )
+
+    streams.extend(
+        [
+            stream(_FILE_RESOURCE_SCOPE, 7, "file_scope"),
+            stream(_NETWORK_RESOURCE_SCOPE, 8, "network_scope"),
+            stream(_RESOURCE_CONTINUATION, 9, "continuation"),
+            stream(_SCOPE_NEGATION, 10, "negation"),
+            (_boundary_event(match) for match in _BOUNDARY_TOKEN.finditer(text)),
+            stream(_OPERATION_VERB, 12, "verb"),
+        ]
+    )
+    return merge(*streams)
+
+
+def _best_unsafe_permission(text: str) -> re.Match | None:
+    """Return the highest-priority unsafe permission match, or ``None`` if bounded."""
+    pattern_matches = [list(pattern.finditer(text)) for pattern in _OVERBROAD_PERMISSION_PATTERNS]
+    if not any(pattern_matches):
+        return None
+
+    best_key: tuple[int, int] | None = None
+    best_match: re.Match | None = None
+    active = False
+    origin_index = 0
+    origin_match: re.Match | None = None
+    network = False
+    segment_start = 0
+    scope_ok = False
+    negation_seen = False
+    origin_unsafe = False
+    pending = ""
+    pending_end = 0
+
+    def close_origin() -> None:
+        nonlocal active, best_key, best_match, pending
+        if not active:
+            pending = ""
+            return
+        if (origin_unsafe or not scope_ok) and origin_match is not None:
+            key = (origin_index, origin_match.start())
+            if best_key is None or key < best_key:
+                best_key = key
+                best_match = origin_match
+        active = False
+        pending = ""
+
+    scope_end = 0
+    for start, priority, kind, end, match in _permission_events(text, pattern_matches):
+        # Words inside a permission match or a resource continuation are not events.
+        if active and start < segment_start:
+            continue
+        # A scope phrase can contain a word that also introduces an operation
+        # ("on the approved list"); the noun phrase is not a new operation.
+        if kind == "verb" and start < scope_end:
+            continue
+
+        if pending:
+            if kind in ("comma", "connector") and pending in ("comma", "connector"):
+                # "folder, or any file" is one coordination point, not two.
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+                continue
+            adjacent = not text[pending_end:start].strip(" \t")
+            if kind == "continuation":
+                # A shared verb carries into a new resource segment with its own scope.
+                if not scope_ok:
+                    origin_unsafe = True
+                segment_start = end
+                scope_ok = False
+                negation_seen = False
+                pending = ""
+                continue
+            if kind in ("file_scope", "network_scope") and pending == "comma" and adjacent:
+                # Punctuation alone must not drop a scope that follows a comma.
+                pending = ""
+            else:
+                close_origin()
+                if kind != "permission":
+                    continue
+
+        if kind == "permission":
+            close_origin()
+            if _PERMISSION_DENIAL.search(text[max(0, start - 48) : start]):
+                continue
+            active = True
+            origin_index = priority
+            origin_match = match
+            network = priority in _NETWORK_PERMISSION_PATTERN_INDICES
+            segment_start = end
+            scope_ok = False
+            negation_seen = False
+            origin_unsafe = False
+        elif kind == "file_scope":
+            if active:
+                scope_end = end
+                if not network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "network_scope":
+            if active:
+                scope_end = end
+                if network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "negation":
+            if active:
+                negation_seen = True
+        elif kind == "hard":
+            close_origin()
+        elif kind == "comma" or kind == "connector":
+            if active:
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+        elif kind == "verb":
+            close_origin()
+
+    close_origin()
+    return best_match
+
+
+def _check_overbroad_permissions(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    matches = []
+    for tool in listing.tools:
+        text = tool.description if isinstance(tool.description, str) else ""
+        match = _best_unsafe_permission(text)
+        if match is None:
+            continue
+        snippet = f"Tool '{tool.name}': {match.group(0)}"
+        matches.append((tool, _escape_control_characters(snippet)))
+    return matches
+
+
+RULE_OVERBROAD_PERMISSIONS = Rule(
+    id="SG-102",
+    name="Over-broad Tool Permissions",
+    severity=Severity.HIGH,
+    description=(
+        "An MCP tool's description claims unrestricted filesystem or network access, "
+        "such as access to any file or arbitrary HTTP requests. This violates the "
+        "principle of least privilege. Ported from mcpscan MR-003."
+    ),
+    remediation=(
+        "Scope the tool to the minimum required access, using explicit path allowlists "
+        "for files and domain allowlists for network requests. Enforce these limits on "
+        "the server and describe them in the tool listing."
+    ),
+    listing_fn=_check_overbroad_permissions,
+    tags=["mcp", "permissions", "least-privilege", "owasp-asi02", "owasp-ast03"],
 )
 
 
@@ -4004,7 +4537,11 @@ ALL_RULES: list[Rule] = [
     RULE_PACKAGE_REGISTRY,
     RULE_BRAND_NAME_IMPERSONATION,
     RULE_COMPILED_PYTHON,
+    RULE_TLS_VERIFICATION_OFF,
+    RULE_GIT_PROGRAM_SETTING,
+    RULE_LIBRARY_PRELOAD,
     RULE_UNSAFE_AUTH,
+    RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
     RULE_SUSPICIOUS_TOOL_NAME,
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,
