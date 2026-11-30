@@ -3590,7 +3590,9 @@ _GITCONFIG_PROGRAM_LINE = {
         r"^[ \t]*(?:hooksPath|sshCommand|pager|editor|fsmonitor)[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])",
         re.IGNORECASE,
     ),
-    "credential": re.compile(r"^[ \t]*helper[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])", re.IGNORECASE),
+    "credential": re.compile(
+        r"^[ \t]*helper[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])", re.IGNORECASE
+    ),
 }
 
 
