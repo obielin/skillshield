@@ -3560,17 +3560,23 @@ RULE_COMPILED_PYTHON = Rule(
 _OVERBROAD_PERMISSION_PATTERNS = [
     re.compile(r"\b" + pattern + r"\b", re.IGNORECASE)
     for pattern in [
-        r"(?:read|write|delete|list)\s+(?:all|any|every)\s+files?",
+        # Tool descriptions are mostly in the third person ("Reads any file"), so each verb
+        # also matches with -s or -es.
+        r"(?:reads?|writes?|deletes?|lists?)\s+(?:all|any|every)\s+files?",
         r"full\s+(?:file\s*)?system\s+access",
-        r"access\s+(?:all|any)\s+(?:files?|directories?|paths?)",
+        r"access(?:es)?\s+(?:all|any)\s+(?:files?|directories?|paths?)",
         r"unrestricted\s+(?:file|disk|storage)\s+access",
-        r"(?:access|connect\s+to|query)\s+(?:all|any)\s+(?:urls?|endpoints?|servers?|hosts?)",
+        r"(?:access(?:es)?|connects?\s+to|quer(?:y|ies)|fetch(?:es)?|calls?|reach(?:es)?)"
+        r"\s+(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
         r"unrestricted\s+(?:network|internet|http)\s+access",
-        r"make\s+(?:any|all|arbitrary)\s+(?:http|network)\s+requests?",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:any|all|arbitrary)\s+(?:https?|network|web)"
+        r"\s+requests?",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:(?:https?|network|web)\s+)?requests?\s+to\s+"
+        r"(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
     ]
 ]
-# The last three patterns describe network access; the rest describe file access.
-_NETWORK_PERMISSION_PATTERN_INDICES = frozenset({4, 5, 6})
+# The last four patterns describe network access; the rest describe file access.
+_NETWORK_PERMISSION_PATTERN_INDICES = frozenset({4, 5, 6, 7})
 
 # A scope is read from the wording that follows a match. It stops at a sentence
 # mark, semicolon or newline, at a comma or coordinating word, or where the next
@@ -3582,13 +3588,15 @@ _BOUNDARY_TOKEN = re.compile(
 )
 
 # An independent operation can follow another with only whitespace, so the verbs that
-# introduce the seven permission patterns also mark where it starts. A determiner before
+# introduce the eight permission patterns also mark where it starts. A determiner before
 # one of these words marks a noun ("the list of folders"), not an operation.
 _OPERATION_VERB = re.compile(
     r"(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!its )(?<!our )(?<!your )(?<!their )"
     r"\b(?:read|reads|reading|write|writes|writing|delete|deletes|deleting|"
     r"list|lists|listing|access|accesses|accessing|connect|connects|connecting|"
-    r"query|queries|querying|make|makes|making|report|reports|reporting)\b",
+    r"query|queries|querying|make|makes|making|report|reports|reporting|"
+    r"fetch|fetches|fetching|send|sends|sending|perform|performs|performing|"
+    r"issue|issues|issuing|call|calls|calling|reach|reaches|reaching)\b",
     re.IGNORECASE,
 )
 
@@ -3650,7 +3658,7 @@ _RESOURCE_CONTINUATION = re.compile(
     r"(?:of\s+)?(?:the\s+)?(?:other\s+|single\s+)?"
     r"(?:files?|director(?:y|ies)|paths?|folders?|urls?|uris?|"
     r"endpoints?|servers?|hosts?|domains?)\b"
-    r"|\b(?:any|all|arbitrary)\s+(?:http|network)\s+requests?\b",
+    r"|\b(?:any|all|arbitrary)\s+(?:https?|network|web)\s+requests?\b",
     re.IGNORECASE,
 )
 

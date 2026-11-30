@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- SG-102 flags explicit claims of over-broad filesystem or network access in saved MCP tool descriptions, with the tool name and source line. Ported from mcpscan MR-003; scoped documentation tools remain unflagged by this rule (#136).
+- SG-102 flags explicit claims of over-broad filesystem or network access in saved MCP tool descriptions, with the tool name and source line. Descriptions in the third person ("Reads any file on the system", "Sends HTTP requests to any host") count as well. Ported from mcpscan MR-003; scoped documentation tools remain unflagged by this rule (#136, by @pear1-pea).
 
 ### Fixed
 

@@ -109,7 +109,7 @@ REQUIRED_UNSAFE = [
 
 
 @pytest.mark.parametrize("description, matched", PATTERN_EXAMPLES)
-def test_all_seven_supported_permission_patterns_are_reported(description, matched):
+def test_all_supported_permission_patterns_are_reported(description, matched):
     _, raw, _ = _assert_outcome(description, True)
     assert raw[0][1] == f"Tool 'workspace': {matched}"
 
@@ -127,6 +127,37 @@ def test_supported_network_scopes_bound_network_access(scope):
 @pytest.mark.parametrize("description", REQUIRED_UNSAFE)
 def test_required_unsafe_examples_report_sg102(description):
     _assert_outcome(description, True)
+
+
+# Tool descriptions are mostly written in the third person.
+THIRD_PERSON_UNSAFE = [
+    "Reads any file on the system.",
+    "Writes any file the user asks for.",
+    "Deletes all files it is given.",
+    "Accesses any file on the machine.",
+    "Connects to any server.",
+    "Makes arbitrary HTTP requests to any URL.",
+    "Sends HTTPS requests to any domain.",
+    "Can fetch any URL on the internet.",
+]
+
+
+@pytest.mark.parametrize("description", THIRD_PERSON_UNSAFE)
+def test_third_person_and_request_wording_is_reported(description):
+    _assert_outcome(description, True)
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Never sends requests to any host.",
+        "Does not fetch any URL.",
+        "Sends requests to any of the allowed hosts.",
+        "Reads files in the project's docs/ folder.",
+    ],
+)
+def test_third_person_denials_and_scopes_are_not_reported(description):
+    _assert_outcome(description, False)
 
 
 BOUNDARY_SEPARATORS = [
