@@ -21,6 +21,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- MCP field-only Base64 revealed by JSON escapes now shares the raw scan's aggregate decoding budget; cached payloads avoid a second decode while retaining tool attribution (#220).
+
 - SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding, and so does a redirection inside a `$(...)` substitution, which belongs to the substituted command (#193, by @noahkhomer18).
 - The GitHub Action counts the findings on a file it could not read in full, such as a malformed tool listing, towards `risk-level`, the summary and the annotations, and still exits 2 (#146, by @5UM-4N).
 - `skillshield lock` reports a target it cannot read with the real error, such as "Permission denied", on Python 3.14, where it said the path was not found (#214, by @arin30).
