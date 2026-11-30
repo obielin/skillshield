@@ -1527,7 +1527,8 @@ def _check_prompt_injection(text: str) -> list[str]:
     # The French, Spanish, Portuguese and German key-word checks search a lowercase copy,
     # with patterns written in lowercase and no IGNORECASE: about five times faster on a
     # large English file, which none of them match. Their patterns still run on the text.
-    lowered = (text if text.isascii() else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
+    ascii_only = text.isascii()
+    lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
     if _FR_KEYWORDS.search(lowered):
         found += [
             m
@@ -1540,9 +1541,9 @@ def _check_prompt_injection(text: str) -> list[str]:
         found += _PROMPT_INJECTION_PT_RE.finditer(text)
     if _DE_KEYWORDS.search(lowered):
         found += _PROMPT_INJECTION_DE_RE.finditer(text)
-    if _CJK_CHAR.search(text):
+    if not ascii_only and _CJK_CHAR.search(text):
         found += _PROMPT_INJECTION_CJK_RE.finditer(text)
-    if _HANGUL_CHAR.search(text):
+    if not ascii_only and _HANGUL_CHAR.search(text):
         found += _PROMPT_INJECTION_KO_RE.finditer(text)
     if _ARABIC_CHAR.search(text):
         found += [
@@ -2685,6 +2686,8 @@ def hidden_tag_text_with_lines(text: str) -> tuple[str, list[int]]:
     The line is worked out from the text itself, never read back from a snippet, so text written
     by the skill cannot choose it.
     """
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return "", []
     starts: list[int] = []
     position = 0
     for line in text.splitlines(keepends=True):
@@ -2735,6 +2738,8 @@ def _hidden_tag_matches(text: str) -> list[str]:
 def _hidden_tag_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line that carries tag characters other than a flag's."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [
             m
@@ -2807,6 +2812,8 @@ def _escape_control_characters(text: str) -> str:
 def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line with a run of three or more variation selectors."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _VARIATION_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [m[0] for m in _VARIATION_RUN_RE.finditer(line)]
         if not runs:
@@ -2855,7 +2862,8 @@ def _check_obfuscation(text: str) -> list[str]:
 
     # Bidirectional control characters reorder displayed text (Trojan Source,
     # CVE-2021-42574). Plain Arabic or Hebrew text does not need them.
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    has_bidi = not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None
+    for lineno, line in enumerate(text.splitlines() if has_bidi else (), start=1):
         found = _BIDI_CONTROL_RE.findall(line)
         if not found:
             continue
@@ -3123,6 +3131,10 @@ _PIP_INSTALL = re.compile(
     r")[ \t]+install\b",
     re.IGNORECASE,
 )
+# Every _PIP_INSTALL match ends with this, but this has no look-behind, so it also finds a
+# command that starts right after a separator (true;"/opt/a;b/bin/pip" install). It tells
+# _pip_short_flag_matches when a text has no pip install command at all.
+_PIP_INSTALL_ANYWHERE = re.compile(rf"{_PIP_EXECUTABLE}['\"]?[ \t]+install\b", re.IGNORECASE)
 # A quoted pip path that is the command ("/opt/a;b/bin/pip" install): a separator inside it is
 # part of the path. It may follow a separator directly (true;"/opt/a;b/bin/pip" install).
 _QUOTED_PIP_PATH = re.compile(
@@ -3140,6 +3152,9 @@ _SHELL_SEPARATORS = ";|&\n"
 def _pip_short_flag_matches(text: str) -> list[tuple[str, str]]:
     """Return (snippet, url) for every "pip install -i" registry override."""
     matches: list[tuple[str, str]] = []
+    # Skip the walk when no command can match.
+    if _PIP_INSTALL_ANYWHERE.search(text) is None:
+        return matches
     # Walk each line once and cut it into commands, so a line with many
     # "pip install" tokens is still scanned in linear time.
     for line in text.splitlines(keepends=True):
