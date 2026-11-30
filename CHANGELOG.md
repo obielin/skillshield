@@ -5,6 +5,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ## [Unreleased]
 
 ### Added
+- SG-016, Certificate Checks Turned Off (MEDIUM): flags `curl -k` and `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, `npm config set strict-ssl false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `git config http.sslVerify false` and `GIT_SSL_NO_VERIFY` set to any value, which leave a download open to a swap on the network (CWE-295, OWASP AST02) (#106, by @MaxonT).
 - SG-018, Library Preloaded Into Other Programs (MEDIUM): flags `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value, `LD_LIBRARY_PATH` pointing at a temporary or download folder, and writes to `/etc/ld.so.preload` (#103).
 ### Fixed
 - `lock` preserves filesystem errors when inspecting the target on Python 3.14, instead of reporting inaccessible paths as missing (#214).
