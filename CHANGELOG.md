@@ -11,7 +11,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - SG-018, Library Preloaded Into Other Programs (MEDIUM): flags `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value, `LD_LIBRARY_PATH` pointing at a temporary or download folder, and writes to `/etc/ld.so.preload` (#103, by @MaxonT).
 - SG-101 flags unsafe authentication in saved MCP tool listings: no authentication declared for a remote HTTP endpoint, a literal credential in the `auth` metadata (an explicit assignment, an `sk-` or `ghp_` token, a literal Bearer or Basic value, or a PEM private key), and HTTP to a host other than loopback. Environment-variable references, method names such as `oauth` or `private_key_jwt`, stdio servers and loopback endpoints are not flagged, and findings never include the credential itself. It reads the saved metadata only and does not test a live server (#135, by @pear1-pea).
 - SG-102 flags a tool description that claims over-broad file or network access, such as "Reads any file on the system" or "Sends HTTP requests to any host". A scope that limits the same operation ("in the given directory", "on the domain allowlist") and a denial ("Does not make arbitrary HTTP requests.") are not flagged, and a scope on one operation does not excuse another. Ported from mcpscan MR-003 (#136, by @pear1-pea).
-- The text rules also read each MCP tool's decoded name, description and schema text, so an instruction hidden behind JSON escapes, such as an escaped zero-width character or Unicode tag characters, is found. Findings name the tool and its line (#134, by @arin30).
+- The text rules also read each MCP tool's decoded name, description and schema text, so an instruction hidden behind JSON escapes, such as an escaped zero-width character or Unicode tag characters, is found. Findings name the tool and its line, and Base64 found in the fields shares the raw scan's decoding budget, so a large listing cannot get past the limit (#134, by @arin30).
 
 ### Changed
 
@@ -20,6 +20,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - The README explains choosing a version of the GitHub Action: `@v1` gets each new 1.x release, a pinned release such as `@v1.4.0` stays fixed, and `fail-on: none` tries a release without failing the build.
 
 ### Fixed
+
 
 - SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding, and so does a redirection inside a `$(...)` substitution, which belongs to the substituted command (#193, by @noahkhomer18).
 - The GitHub Action counts the findings on a file it could not read in full, such as a malformed tool listing, towards `risk-level`, the summary and the annotations, and still exits 2 (#146, by @5UM-4N).

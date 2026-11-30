@@ -441,8 +441,10 @@ and never calls a tool: the scan works offline and sends nothing.
 That is 5 CRITICAL rules, 13 HIGH rules, 5 MEDIUM rules and 1 LOW rule (24 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
-in a tool's description is caught by SG-001 in the same way as in a skill. Text hidden behind
-JSON escape codes, such as `\u200b` inside a description, is not decoded yet; that is #134.
+in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
+read each parsed tool name, description and schema string independently, including text
+revealed by JSON escapes. With SG-008 enabled, raw and decoded fields share one Base64
+decoding budget; exceeding it marks the scan incomplete and reports a warning.
 The rules that check a listing's structure, rather than its text, are numbered SG-101 onwards.
 They are planned, and each one is added to this table as it lands:
 
