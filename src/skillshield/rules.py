@@ -3563,9 +3563,30 @@ RULE_COMPILED_PYTHON = Rule(
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
-_AUTH_CREDENTIAL_FIELD = re.compile(
+_AUTH_CREDENTIAL_FIELD_PATTERN = (
     rf"(?:{_SECRET_API_FIELD}|{_SECRET_PASSWORD_FIELD}|{_SECRET_CLOUD_FIELD}"
-    r"|secret|token|credential|client[_\s]?secret|private[_\s]?key|authorization)",
+    r"|secret|token|credential|client[_\s]?secret|private[_\s]?key|authorization)"
+)
+_AUTH_CREDENTIAL_FIELD = re.compile(_AUTH_CREDENTIAL_FIELD_PATTERN, re.IGNORECASE)
+# Concrete evidence in an auth value: an explicit assignment, a known token shape, a literal
+# Bearer or Basic value, or a PEM private-key header. An assignment inside free-form metadata
+# has word-bounded field names; its right-hand side is one quoted string or one unquoted token,
+# together with any adjacent nonseparator suffix, with an optional Bearer or Basic prefix, so
+# the whole right-hand side must be an environment reference to stay safe.
+_AUTH_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"\b"
+    + _AUTH_CREDENTIAL_FIELD_PATTERN
+    + r"\b\s*[=:]\s*(?P<value>"
+    + r"""(?:(?i:Bearer|Basic)\s+)?(?:"[^"\r\n]*"[^\s,;]*|'[^'\r\n]*'[^\s,;]*|[^\s,;]+)"""
+    + r")",
+    re.IGNORECASE,
+)
+_AUTH_KNOWN_TOKEN = re.compile(r"sk-[a-zA-Z0-9_\-]{32,}|ghp_[a-zA-Z0-9]{36}", re.IGNORECASE)
+_AUTH_LITERAL_SCHEME = re.compile(r"(?i:Bearer|Basic)\s+\S.*", re.DOTALL)
+# A scheme followed by an opaque token inside a longer value, as in "header is Bearer ab12cd".
+_AUTH_EMBEDDED_SCHEME = re.compile(r"(?i:(?:Bearer|Basic))\s+(?P<token>[^\s,;\"']+)")
+_AUTH_PEM_PRIVATE_KEY = re.compile(
+    r"-----BEGIN\s+(?:(?:RSA|EC|DSA|ENCRYPTED|OPENSSH)\s+)?PRIVATE\s+KEY-----",
     re.IGNORECASE,
 )
 _AUTH_ENV_REFERENCE = re.compile(
@@ -3575,6 +3596,53 @@ _AUTH_ENV_REFERENCE = re.compile(
 _AUTH_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+def _auth_token_is_opaque(token: str) -> bool:
+    """Whether a value looks like a literal secret rather than a plain word.
+
+    A secret carries a symbol, or mixes letters with digits. Prose such as
+    "provided" or "authentication" matches neither and is not evidence.
+    """
+    if any(not char.isalnum() for char in token):
+        return True
+    return any(char.isdigit() for char in token) and any(char.isalpha() for char in token)
+
+
+def _auth_assignment_value_is_credential(value: str) -> bool:
+    """Whether an assignment's right-hand side is concrete credential evidence."""
+    scheme = re.match(r"(?i:Bearer|Basic)\s+", value)
+    if scheme:
+        value = value[scheme.end() :]
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1]
+    if not value:
+        return False
+    if _AUTH_ENV_REFERENCE.fullmatch(value):
+        return False
+    if value.lower() in {"bearer", "basic"}:
+        return True
+    return _auth_token_is_opaque(value)
+
+
+def _auth_value_has_credential(value: str) -> bool:
+    """Whether an auth value holds concrete credential evidence, not just a method name."""
+    if _AUTH_ENV_REFERENCE.fullmatch(value):
+        return False
+    if _AUTH_KNOWN_TOKEN.search(value) or _AUTH_PEM_PRIVATE_KEY.search(value):
+        return True
+    if _AUTH_LITERAL_SCHEME.fullmatch(value):
+        return True
+    for scheme in _AUTH_EMBEDDED_SCHEME.finditer(value):
+        token = scheme.group("token")
+        if not _AUTH_ENV_REFERENCE.fullmatch(token) and _auth_token_is_opaque(token):
+            return True
+    if "=" not in value and ":" not in value:
+        return False
+    return any(
+        _auth_assignment_value_is_credential(match.group("value"))
+        for match in _AUTH_CREDENTIAL_ASSIGNMENT.finditer(value)
+    )
+
+
 def _auth_has_credential(auth: object) -> bool:
     if isinstance(auth, str):
         if not auth or _AUTH_ENV_REFERENCE.fullmatch(auth):
@@ -3582,7 +3650,7 @@ def _auth_has_credential(auth: object) -> bool:
         scheme = re.fullmatch(r"(?i:Bearer|Basic)\s+\S.*", auth, re.DOTALL)
         if scheme:
             return True
-        return bool(RULE_SECRET_HARVEST.match(auth))
+        return _auth_value_has_credential(auth)
     pending = [auth]
     while pending:
         current = pending.pop()
@@ -3598,7 +3666,7 @@ def _auth_has_credential(auth: object) -> bool:
                     continue
                 if _AUTH_CREDENTIAL_FIELD.fullmatch(key.replace("-", "_")):
                     return True
-            if RULE_SECRET_HARVEST.match(value):
+            if _auth_value_has_credential(value):
                 return True
     return False
 

@@ -381,3 +381,203 @@ def test_cli_json_reports_saved_unsafe_authentication(tmp_path):
     assert result.returncode == 1
     payload = json.loads(result.stdout)
     assert any(finding["id"] == "SG-101" for finding in payload["findings"])
+
+
+_REMOTE_URL = "https://example.com/mcp"
+_FAKE_SK_TOKEN = "sk-test-00000000000000000000000000000000"
+_FAKE_GITHUB_TOKEN = "ghp_" + "0" * 36
+_FAKE_BASIC = "c2hvcnQtZGVtby11c2VyOnNob3J0LWRlbW8tcGFzcw=="
+
+
+def _parse_two_tool_auth_listing(text):
+    listing = parse_listing(text, ".json")
+    assert listing is not None
+    assert [tool.name for tool in listing.tools] == ["query", "lookup"]
+    return listing
+
+
+def _assert_sg101_active():
+    _, control = _scan(url=_REMOTE_URL, auth={"token": _FAKE_SK_TOKEN})
+    assert control.risk_level != "ERROR"
+    assert not control.error
+    assert _findings(control)
+
+
+# A method name is only a credential when it fills a credential field.
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"url": _REMOTE_URL, "auth": "private_key_jwt"},
+        {"url": _REMOTE_URL, "auth": "PRIVATE_KEY_JWT"},
+        {"url": _REMOTE_URL, "auth": "Private_Key_Jwt"},
+        {"url": _REMOTE_URL, "auth": {"type": "private_key_jwt"}},
+        {"url": _REMOTE_URL, "auth": {"type": "PRIVATE_KEY_JWT"}},
+        {"url": _REMOTE_URL, "auth": {"method": "private_key_jwt"}},
+        {"url": _REMOTE_URL, "authentication": {"type": "private_key_jwt"}},
+        {"url": _REMOTE_URL, "auth": {"metadata": {"type": "private_key_jwt"}}},
+        {
+            "url": _REMOTE_URL,
+            "auth": {"type": "private_key_jwt", "metadata": {"method": "PRIVATE_KEY_JWT"}},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"metadata": {"auth": {"type": "private_key_jwt"}}},
+        },
+    ],
+)
+def test_auth_value_semantics_method_names_are_not_credentials(metadata):
+    text, result = _scan(**metadata)
+    _parse_two_tool_auth_listing(text)
+    _assert_sg101_active()
+    assert result.risk_level != "ERROR"
+    assert not result.error
+    assert _findings(result) == []
+
+
+# Real values stay detected when a method name sits beside them.
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {
+            "url": _REMOTE_URL,
+            "auth": {"type": "private_key_jwt", "token": _FAKE_SK_TOKEN},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"token": _FAKE_SK_TOKEN, "type": "private_key_jwt"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"method": "private_key_jwt", "client_secret": "dummy-client-secret"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"client_secret": "dummy-client-secret", "method": "private_key_jwt"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {
+                "metadata": {
+                    "method": "private_key_jwt",
+                    "token": "Bearer fake-token-not-a-secret",
+                }
+            },
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {
+                "method": "private_key_jwt",
+                "metadata": {"client_secret": "dummy-client-secret"},
+            },
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"token": "private_key_jwt"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "authentication": {"token": f"Basic {_FAKE_BASIC}"},
+        },
+        {"url": _REMOTE_URL, "auth": {"notes": _FAKE_SK_TOKEN}},
+        {"url": _REMOTE_URL, "auth": {"notes": _FAKE_GITHUB_TOKEN}},
+        {
+            "url": _REMOTE_URL,
+            "auth": {"notes": "-----BEGIN RSA PRIVATE KEY-----\nMIIBfake"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"notes": "-----BEGIN PRIVATE KEY-----\nMIIBfake"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"notes": "-----BEGIN EC PRIVATE KEY-----\nMIIBfake"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"token": "${env:MCP_TOKEN}-literal-suffix"},
+        },
+        {
+            "url": _REMOTE_URL,
+            "auth": {"metadata": {"token": "${MCP_TOKEN} fallback-literal"}},
+        },
+    ],
+)
+def test_auth_value_semantics_true_credentials_are_detected(metadata):
+    text, result = _scan(**metadata)
+    _parse_two_tool_auth_listing(text)
+    assert result.risk_level != "ERROR"
+    assert not result.error
+    findings = _findings(result)
+    assert len(findings) == 1
+    assert all(
+        snippet.endswith("hardcoded credential in authentication metadata")
+        for snippet in findings[0].snippets
+    )
+
+
+# Complete environment references remain safe, including beside a method name.
+@pytest.mark.parametrize(
+    "auth",
+    [
+        "${MCP_TOKEN}",
+        "${env:MCP_TOKEN}",
+        "$MCP_TOKEN",
+        "env:MCP_TOKEN",
+        "%MCP_TOKEN%",
+        "Bearer ${env:MCP_TOKEN}",
+        "Basic ${MCP_PASSWORD}",
+        {"token": "${env:MCP_TOKEN}"},
+        {"token": {"env": "MCP_TOKEN"}},
+        {"apiKeyEnv": "SERVICE_API_KEY"},
+        {"headers": {"Authorization": "Bearer ${env:MCP_TOKEN}"}},
+        {"metadata": {"token": "${MCP_TOKEN}"}},
+        {"type": "private_key_jwt", "token": "${env:MCP_TOKEN}"},
+        {"method": "private_key_jwt", "metadata": {"token": "${MCP_TOKEN}"}},
+        {"metadata": {"type": "PRIVATE_KEY_JWT", "token": "${env:MCP_TOKEN}"}},
+    ],
+)
+def test_auth_value_semantics_complete_env_references_are_not_credentials(auth):
+    text, result = _scan(url=_REMOTE_URL, auth=auth)
+    _parse_two_tool_auth_listing(text)
+    _assert_sg101_active()
+    assert result.risk_level != "ERROR"
+    assert not result.error
+    assert _findings(result) == []
+
+
+def test_auth_large_input_env_reference_checks_are_bounded():
+    script = """
+import json
+import time
+
+from skillshield.rules import _auth_has_credential
+
+logical_lines = [
+    (
+        "${MCP_TOKEN_%d}" % index
+        if index % 2 == 0
+        else "${MCP_TOKEN_%d" % index
+    )
+    for index in range(100_000)
+]
+safe_auth = chr(10).join(logical_lines)
+assert safe_auth.count(chr(10)) == 99999
+unsafe_auth = "Bearer fake-token-not-a-secret"
+start = time.perf_counter()
+safe_result = _auth_has_credential(safe_auth)
+unsafe_result = _auth_has_credential(unsafe_auth)
+elapsed = time.perf_counter() - start
+print(json.dumps({"elapsed": elapsed, "safe": safe_result, "unsafe": unsafe_result}))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["safe"] is False
+    assert payload["unsafe"] is True
+    assert payload["elapsed"] < 1.0

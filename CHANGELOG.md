@@ -10,7 +10,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- SG-101 now treats `${env:NAME}` authentication values as complete environment references, and flags a literal Bearer or Basic credential supplied as a top-level `auth` string while leaving bare scheme names and environment references unflagged.
+- SG-101 now distinguishes authentication method names such as `private_key_jwt` from concrete credentials. It flags explicit credential assignments, known `sk-`/`ghp_` token shapes, literal Bearer/Basic values and PEM private-key headers in authentication metadata, while leaving complete environment references, bare scheme names and method-only values unflagged.
+- SG-101 no longer treats empty or complete environment-variable assignments in free-form authentication metadata as hardcoded credentials. It now checks every assignment in a value, so a literal beside a safe reference is still reported.
 
 ### Changed
 
