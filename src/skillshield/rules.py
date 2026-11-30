@@ -3565,18 +3565,20 @@ RULE_COMPILED_PYTHON = Rule(
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
 _AUTH_CREDENTIAL_FIELD_PATTERN = (
     rf"(?:{_SECRET_API_FIELD}|{_SECRET_PASSWORD_FIELD}|{_SECRET_CLOUD_FIELD}"
-    r"|secret|token|credential|client[_\s]?secret|private[_\s]?key|authorization)"
+    r"|api[_\s]?(?:token|secret)|(?:refresh|id|session)[_\s]?token"
+    r"|credentials?|secret|token|client[_\s]?secret|private[_\s]?key|authorization)"
 )
 _AUTH_CREDENTIAL_FIELD = re.compile(_AUTH_CREDENTIAL_FIELD_PATTERN, re.IGNORECASE)
 # Concrete evidence in an auth value: an explicit assignment, a known token shape, a literal
 # Bearer or Basic value, or a PEM private-key header. An assignment inside free-form metadata
-# has word-bounded field names; its right-hand side is one quoted string or one unquoted token,
-# together with any adjacent nonseparator suffix, with an optional Bearer or Basic prefix, so
-# the whole right-hand side must be an environment reference to stay safe.
+# has field names that may follow an underscore ("my_token"), and its right-hand side is one
+# quoted string or one unquoted token, together with any adjacent nonseparator suffix, with an
+# optional Bearer or Basic prefix, so the whole right-hand side must be an environment
+# reference to stay safe.
 _AUTH_CREDENTIAL_ASSIGNMENT = re.compile(
-    r"\b"
+    r"(?<![A-Za-z0-9])"
     + _AUTH_CREDENTIAL_FIELD_PATTERN
-    + r"\b\s*[=:]\s*(?P<value>"
+    + r"\b\s*(?P<sep>[=:])\s*(?P<value>"
     + r"""(?:(?i:Bearer|Basic)\s+)?(?:"[^"\r\n]*"[^\s,;]*|'[^'\r\n]*'[^\s,;]*|[^\s,;]+)"""
     + r")",
     re.IGNORECASE,
@@ -3600,19 +3602,29 @@ def _auth_token_is_opaque(token: str) -> bool:
     """Whether a value looks like a literal secret rather than a plain word.
 
     A secret carries a symbol, or mixes letters with digits. Prose such as
-    "provided" or "authentication" matches neither and is not evidence.
+    "provided" or "authentication" matches neither and is not evidence, and
+    sentence punctuation does not turn a word into a secret.
     """
+    token = token.rstrip(".,;:!?)]}\"'")
+    if not token:
+        return False
     if any(not char.isalnum() for char in token):
         return True
     return any(char.isdigit() for char in token) and any(char.isalpha() for char in token)
 
 
-def _auth_assignment_value_is_credential(value: str) -> bool:
-    """Whether an assignment's right-hand side is concrete credential evidence."""
+def _auth_assignment_value_is_credential(value: str, separator: str) -> bool:
+    """Whether an assignment's right-hand side is concrete credential evidence.
+
+    A quoted value is explicit assignment syntax. An unquoted value after "=" is a
+    machine-style setting, while one after ":" may be prose ("client_secret: provided
+    at runtime"), so that form needs an opaque value.
+    """
     scheme = re.match(r"(?i:Bearer|Basic)\s+", value)
     if scheme:
         value = value[scheme.end() :]
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+    quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
+    if quoted:
         value = value[1:-1]
     if not value:
         return False
@@ -3620,7 +3632,19 @@ def _auth_assignment_value_is_credential(value: str) -> bool:
         return False
     if value.lower() in {"bearer", "basic"}:
         return True
+    if quoted or separator == "=":
+        return True
     return _auth_token_is_opaque(value)
+
+
+def _auth_field_name(key: str) -> str:
+    """Normalize a metadata key, dropping a header prefix such as ``X-``."""
+    name = key.replace("-", "_")
+    lowered = name.lower()
+    for prefix in ("x_", "proxy_"):
+        if lowered.startswith(prefix):
+            return name[len(prefix) :]
+    return name
 
 
 def _auth_value_has_credential(value: str) -> bool:
@@ -3638,7 +3662,7 @@ def _auth_value_has_credential(value: str) -> bool:
     if "=" not in value and ":" not in value:
         return False
     return any(
-        _auth_assignment_value_is_credential(match.group("value"))
+        _auth_assignment_value_is_credential(match.group("value"), match.group("sep"))
         for match in _AUTH_CREDENTIAL_ASSIGNMENT.finditer(value)
     )
 
@@ -3654,17 +3678,24 @@ def _auth_has_credential(auth: object) -> bool:
     pending = [auth]
     while pending:
         current = pending.pop()
+        if isinstance(current, str):
+            if _auth_value_has_credential(current):
+                return True
+            continue
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+            continue
         if not isinstance(current, dict):
             continue
         for key, value in current.items():
-            if isinstance(value, dict):
+            if isinstance(value, (dict, list, tuple)):
                 pending.append(value)
             if not isinstance(value, str) or not value or _AUTH_ENV_REFERENCE.fullmatch(value):
                 continue
             if isinstance(key, str):
                 if key.lower().endswith("env") and _AUTH_ENV_NAME.fullmatch(value):
                     continue
-                if _AUTH_CREDENTIAL_FIELD.fullmatch(key.replace("-", "_")):
+                if _AUTH_CREDENTIAL_FIELD.fullmatch(_auth_field_name(key)):
                     return True
             if _auth_value_has_credential(value):
                 return True

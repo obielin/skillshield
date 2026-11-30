@@ -210,6 +210,7 @@ EMBEDDED_LITERAL_SCHEMES = (
 PROSE_SCHEMES = (
     "The tool uses Basic auth for all requests",
     "The server supports Bearer authentication",
+    "The server supports Bearer authentication.",
     "Complete the flow with Basic authentication",
 )
 
@@ -233,3 +234,100 @@ def test_literal_scheme_beside_a_method_name_is_a_credential(source, expression)
         snippet.endswith("hardcoded credential in authentication metadata")
         for snippet in findings[0].snippets
     )
+
+
+COMPOUND_ASSIGNMENTS = (
+    "token=${TOKEN} my_token=abc123",
+    "token=${TOKEN} github_secret=abc123",
+    "api_token=abc123",
+)
+
+NON_CREDENTIAL_COMPOUND_ASSIGNMENTS = (
+    "token_endpoint=https://example.com/oauth",
+    "token_usage=none",
+)
+
+QUOTED_WORD_ASSIGNMENTS = (
+    'password="correcthorse"',
+    "password='correcthorse'",
+    "password=correcthorse",
+)
+
+CREDENTIAL_HEADERS = (
+    {"headers": {"X-API-Key": "abc123"}},
+    {"headers": {"X-Auth-Token": "abc123"}},
+    {"headers": {"Proxy-Authorization": "Basic abc123"}},
+)
+
+ENV_HEADERS = (
+    {"headers": {"X-API-Key": "${env:API_KEY}"}},
+    {"headers": {"X-Auth-Token": "Bearer ${env:MCP_TOKEN}"}},
+)
+
+LIST_VALUED_AUTH = (
+    [{"name": "Authorization", "value": "Bearer short-demo-token"}],
+    {"credentials": [{"token": "abc123"}]},
+)
+
+ENV_LIST_VALUED_AUTH = (
+    [{"name": "Authorization", "value": "Bearer ${env:MCP_TOKEN}"}],
+    {"credentials": [{"token": "${env:MCP_TOKEN}"}]},
+)
+
+COMPOUND_KEY_AUTH = (
+    {"api_token": "abc123"},
+    {"refresh_token": "abc123"},
+    {"id_token": "abc123"},
+    {"session_token": "abc123"},
+    {"credentials": "abc123"},
+)
+
+SAFE_COMPOUND_KEY_AUTH = (
+    {"api_token": "${env:API_TOKEN}"},
+    {"refresh_token": "${env:REFRESH_TOKEN}"},
+    {"credentials": "${env:CREDENTIALS}"},
+)
+
+
+@pytest.mark.parametrize("source", ("details", "top-level"))
+@pytest.mark.parametrize("expression", COMPOUND_ASSIGNMENTS + QUOTED_WORD_ASSIGNMENTS)
+def test_assigned_literal_on_a_compound_field_is_a_credential(source, expression):
+    auth = _auth_for(source, expression)
+    assert _auth_has_credential(auth) is True
+    findings = _public_sg101(auth)
+    assert len(findings) == 1
+    assert all(
+        snippet.endswith("hardcoded credential in authentication metadata")
+        for snippet in findings[0].snippets
+    )
+
+
+@pytest.mark.parametrize("expression", NON_CREDENTIAL_COMPOUND_ASSIGNMENTS)
+def test_a_field_that_ends_in_a_credential_word_is_not_an_assignment(expression):
+    auth = {"details": expression}
+    assert _auth_has_credential(auth) is False
+    assert _public_sg101(auth) == []
+
+
+@pytest.mark.parametrize("auth", CREDENTIAL_HEADERS + LIST_VALUED_AUTH)
+def test_credential_headers_and_list_entries_are_checked(auth):
+    assert _auth_has_credential(auth) is True
+    assert len(_public_sg101(auth)) == 1
+
+
+@pytest.mark.parametrize("auth", ENV_HEADERS + ENV_LIST_VALUED_AUTH)
+def test_environment_references_in_headers_and_lists_stay_safe(auth):
+    assert _auth_has_credential(auth) is False
+    assert _public_sg101(auth) == []
+
+
+@pytest.mark.parametrize("auth", COMPOUND_KEY_AUTH)
+def test_compound_credential_keys_are_checked(auth):
+    assert _auth_has_credential(auth) is True
+    assert len(_public_sg101(auth)) == 1
+
+
+@pytest.mark.parametrize("auth", SAFE_COMPOUND_KEY_AUTH)
+def test_compound_credential_keys_keep_environment_references_safe(auth):
+    assert _auth_has_credential(auth) is False
+    assert _public_sg101(auth) == []
