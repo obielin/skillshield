@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- SG-017, Git Setting That Runs a Program (HIGH): flags `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into a `.gitconfig` file (#104).
+- SG-017, Git Setting That Runs a Program (HIGH): flags `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into a `.gitconfig` file, however many options come before `config` (#104, by @MaxonT).
 
 ### Changed
 

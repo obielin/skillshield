@@ -3567,11 +3567,12 @@ _GIT_PROGRAM_KEY = (
 # "git config [--global|--system|--local|--add|...] KEY VALUE". Reading (--get)
 # or removing (--unset) a key is not matched, and neither is a key with no value.
 # Every whitespace run is [ \t] so the match cannot run across lines.
-_GIT_CONFIG_PROGRAM_COMMAND = re.compile(
-    r"(?<![\w.-])git"
-    # at most 8 leading options, so a line of many repeated "git -C" tokens does
-    # not make every later "git" rescan the rest of the line
-    r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*)){0,8}"
+_GIT_COMMAND_START = re.compile(r"(?<![\w.-])git(?=[ \t])", re.IGNORECASE)
+# The options git takes before its subcommand (-C dir, --git-dir=x). Any number may come
+# first: the walk in _git_config_program_commands reads each run once, so a line of many
+# repeated "git -C" tokens still scans in linear time.
+_GIT_LEADING_OPTIONS = re.compile(r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*))*")
+_GIT_CONFIG_PROGRAM_REST = re.compile(
     r"[ \t]+config"
     r"(?:[ \t]+(?:set|--file[ \t]+\S+|--file=\S*|--type=\S*|--type[ \t]+\S+|-f[ \t]+\S+"
     r"|--(?!get|unset|list|remove|rename|edit|file|type)[\w-]*(?:=\S*)?))*"
@@ -3580,6 +3581,22 @@ _GIT_CONFIG_PROGRAM_COMMAND = re.compile(
     r"[ \t]+(?:['\"][^\s&|;'\"]|[^\s&|;'\"#])",
     re.IGNORECASE,
 )
+
+
+def _git_config_program_commands(text: str) -> list[str]:
+    """Each `git [options] config KEY VALUE` that sets a program-running key."""
+    hits: list[str] = []
+    resume = 0
+    for start in _GIT_COMMAND_START.finditer(text):
+        if start.start() < resume:
+            continue  # inside the options of the previous git, already read
+        options = _GIT_LEADING_OPTIONS.match(text, start.end())
+        resume = options.end()
+        rest = _GIT_CONFIG_PROGRAM_REST.match(text, options.end())
+        if rest:
+            hits.append(text[start.start() : rest.end()])
+    return hits
+
 
 # A [section] header in a .gitconfig file, and the lines in it that name a program.
 _GITCONFIG_SECTION = re.compile(
@@ -3597,7 +3614,7 @@ _GITCONFIG_PROGRAM_LINE = {
 
 
 def _check_git_program_setting(text: str) -> list[str]:
-    hits = [match.group(0).strip() for match in _GIT_CONFIG_PROGRAM_COMMAND.finditer(text)]
+    hits = [hit.strip() for hit in _git_config_program_commands(text)]
 
     # The same keys written into a .gitconfig file: only a matching line inside
     # its own [core] or [credential] section counts, so a sentence that explains

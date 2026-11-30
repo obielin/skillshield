@@ -3,7 +3,7 @@
 import pytest
 
 from skillshield import SkillScanner
-from skillshield.rules import ALL_RULES
+from skillshield.rules import ALL_RULES, RULE_GIT_PROGRAM_SETTING
 
 
 def _scan(tmp_path, text, name="SKILL.md"):
@@ -118,3 +118,8 @@ def test_long_inputs_scan_quickly(text):
     start = time.perf_counter()
     assert rule.check_fn(text) == []
     assert time.perf_counter() - start < 1.0
+
+
+def test_any_number_of_leading_options_is_still_read():
+    text = "git" + " -C ." * 9 + " config --global core.sshCommand /tmp/ssh-wrapper"
+    assert RULE_GIT_PROGRAM_SETTING.match(text) != []
