@@ -4,8 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- SG-018, Library Preloaded Into Other Programs (MEDIUM): flags `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value, `LD_LIBRARY_PATH` pointing at a temporary or download folder, and writes to `/etc/ld.so.preload` (#103).
 ### Fixed
-
 - `lock` preserves filesystem errors when inspecting the target on Python 3.14, instead of reporting inaccessible paths as missing (#214).
 
 ### Changed
