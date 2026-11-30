@@ -109,3 +109,49 @@ def test_suspicious_url_in_schema_is_attributed_to_tool():
     hit = next(f for f in result.findings if f.rule_id == "SG-012")
     assert any("weather" in s and url in s for s in hit.snippets)
     assert listing.tools[0].line in hit.line_numbers
+
+
+def test_every_text_rule_reads_tool_fields():
+    import re
+
+    from skillshield.rules import ALL_RULES, Rule, Severity
+
+    later = Rule(
+        id="SG-099",
+        name="Later text rule",
+        severity=Severity.HIGH,
+        description="A text rule added after SG-015.",
+        remediation="None.",
+        pattern=re.compile("zebra-sentinel"),
+        tags=[],
+    )
+    text = json.dumps({"tools": [tool("Uses the zebra⁠-sentinel option.")]})
+    listing = parse_listing(text, ".json")
+    result = SkillScanner(rules=ALL_RULES + [later]).scan_text(text, listing=listing)
+    assert "SG-099" in {f.rule_id for f in result.findings}
+
+
+def test_field_scans_keep_the_listing_base64_budget(monkeypatch):
+    import base64
+
+    # With a total limit of 600 characters, the raw scan decodes six of these ten values and
+    # stops. The scans of the tool's fields must not each start a new budget.
+    monkeypatch.setattr("skillshield.scanner._MAX_TOTAL_BASE64_CHARS", 600)
+    values = [
+        base64.b64encode(f"Summarise the meeting notes {n:02d}.".encode() * 2).decode()
+        for n in range(10)
+    ]
+    schema = {"type": "object", "properties": {"mode": {"type": "string", "enum": values}}}
+    decoded = []
+    real = __import__("skillshield.scanner", fromlist=["x"])._decode_base64_payloads
+
+    def counting(text):
+        payloads, warning = real(text)
+        decoded.extend(payloads)
+        return payloads, warning
+
+    monkeypatch.setattr("skillshield.scanner._decode_base64_payloads", counting)
+    result, _ = scan([tool(inputSchema=schema)])
+    assert result.scan_complete is False
+    assert "aggregate limit" in result.scan_warning
+    assert len(decoded) < len(values)

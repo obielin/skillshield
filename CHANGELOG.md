@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- Scan decoded MCP tool names, descriptions and schema text with the existing text rules, including escaped invisible characters and hidden Unicode instructions; label the evidence with the tool name (#134).
+- Scan decoded MCP tool names, descriptions and schema text with the existing text rules, including escaped invisible characters and hidden Unicode instructions; label the evidence with the tool name (#134, by @arin30).
 
 ### Changed
 

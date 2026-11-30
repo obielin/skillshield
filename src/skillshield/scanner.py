@@ -377,6 +377,8 @@ class SkillScanner:
         self.rules = ALL_RULES if rules is None else rules
         self.min_severity = min_severity
         self.verbose = verbose
+        # Off for the scans of decoded MCP tool fields, whose Base64 the raw scan decodes.
+        self._decode_base64 = True
         self._severity_order = list(Severity)
 
     def scan_text(
@@ -404,7 +406,7 @@ class SkillScanner:
         # only flag the encoding again. A match in decoded text joins that rule's one finding,
         # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
         # Decoding runs whenever SG-008 is in the rule set, even below the reporting severity.
-        if any(rule.id == "SG-008" for rule in self.rules):
+        if self._decode_base64 and any(rule.id == "SG-008" for rule in self.rules):
             decoded, scan_warning = _decode_base64_payloads(text)
         else:
             decoded, scan_warning = [], ""
@@ -468,9 +470,16 @@ class SkillScanner:
         if listing is not None:
             # JSON strings have already been decoded by the listing parser. Scan fields
             # independently so unrelated schema values cannot combine into an instruction.
-            text_rules = [r for r in self.rules if r.id in {f"SG-{n:03}" for n in range(1, 16)}]
+            # Every text rule, so a rule added later reads tool fields too; listing rules
+            # (listing_fn) already read the parsed tools.
+            text_rules = [r for r in self.rules if r.listing_fn is None]
             field_scanner = SkillScanner(rules=text_rules, min_severity=self.min_severity)
+            # Base64 in a field is already decoded by the raw scan above, within its
+            # total budget; decoding it again per field would get around that limit.
+            field_scanner._decode_base64 = False
             by_rule = {finding.rule_id: finding for finding in findings}
+            # The same text in many fields (a repeated enum value) is scanned once.
+            field_results: dict[str, SkillScanResult] = {}
             for tool in listing.tools:
                 values = [tool.name, tool.description, tool.input_schema]
                 tool_hits: dict[str, tuple[Rule, list[str]]] = {}
@@ -485,7 +494,10 @@ class SkillScanner:
                         readable = value.translate(
                             dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
                         )
-                        field_result = field_scanner.scan_text(readable)
+                        field_result = field_results.get(readable)
+                        if field_result is None:
+                            field_result = field_scanner.scan_text(readable)
+                            field_results[readable] = field_result
                         if not field_result.scan_complete:
                             scan_warning = scan_warning or field_result.scan_warning
                         for hit in field_result.findings:
