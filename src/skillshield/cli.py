@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -523,13 +524,15 @@ def cmd_lock(args) -> int:
     target = Path(args.target)
     lock_file = Path(args.output)
     try:
-        if not target.exists():
+        try:
+            target_mode = target.stat().st_mode
+        except FileNotFoundError:
             print(f"Error: {args.target} not found")
             return 2
         if not lock_file.name or lock_file.is_dir():
             print(f"Error: --output {args.output} must be a file path, not a directory")
             return 2
-        skills = find_skills(target) if target.is_dir() else []
+        skills = find_skills(target) if stat.S_ISDIR(target_mode) else []
         if not skills:
             print(
                 f"Error: no skills found in {args.target} (a skill is a directory with a SKILL.md)"
