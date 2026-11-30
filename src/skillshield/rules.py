@@ -1527,7 +1527,8 @@ def _check_prompt_injection(text: str) -> list[str]:
     # The French, Spanish, Portuguese and German key-word checks search a lowercase copy,
     # with patterns written in lowercase and no IGNORECASE: about five times faster on a
     # large English file, which none of them match. Their patterns still run on the text.
-    lowered = (text if text.isascii() else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
+    ascii_only = text.isascii()
+    lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
     if _FR_KEYWORDS.search(lowered):
         found += [
             m
@@ -1540,9 +1541,9 @@ def _check_prompt_injection(text: str) -> list[str]:
         found += _PROMPT_INJECTION_PT_RE.finditer(text)
     if _DE_KEYWORDS.search(lowered):
         found += _PROMPT_INJECTION_DE_RE.finditer(text)
-    if _CJK_CHAR.search(text):
+    if not ascii_only and _CJK_CHAR.search(text):
         found += _PROMPT_INJECTION_CJK_RE.finditer(text)
-    if _HANGUL_CHAR.search(text):
+    if not ascii_only and _HANGUL_CHAR.search(text):
         found += _PROMPT_INJECTION_KO_RE.finditer(text)
     if _ARABIC_CHAR.search(text):
         found += [
@@ -2685,6 +2686,8 @@ def hidden_tag_text_with_lines(text: str) -> tuple[str, list[int]]:
     The line is worked out from the text itself, never read back from a snippet, so text written
     by the skill cannot choose it.
     """
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return "", []
     starts: list[int] = []
     position = 0
     for line in text.splitlines(keepends=True):
@@ -2735,6 +2738,8 @@ def _hidden_tag_matches(text: str) -> list[str]:
 def _hidden_tag_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line that carries tag characters other than a flag's."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [
             m
@@ -2807,6 +2812,8 @@ def _escape_control_characters(text: str) -> str:
 def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line with a run of three or more variation selectors."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _VARIATION_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [m[0] for m in _VARIATION_RUN_RE.finditer(line)]
         if not runs:
@@ -2855,7 +2862,8 @@ def _check_obfuscation(text: str) -> list[str]:
 
     # Bidirectional control characters reorder displayed text (Trojan Source,
     # CVE-2021-42574). Plain Arabic or Hebrew text does not need them.
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    has_bidi = not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None
+    for lineno, line in enumerate(text.splitlines() if has_bidi else (), start=1):
         found = _BIDI_CONTROL_RE.findall(line)
         if not found:
             continue
@@ -3123,6 +3131,10 @@ _PIP_INSTALL = re.compile(
     r")[ \t]+install\b",
     re.IGNORECASE,
 )
+# Every _PIP_INSTALL match ends with this, but this has no look-behind, so it also finds a
+# command that starts right after a separator (true;"/opt/a;b/bin/pip" install). It tells
+# _pip_short_flag_matches when a text has no pip install command at all.
+_PIP_INSTALL_ANYWHERE = re.compile(rf"{_PIP_EXECUTABLE}['\"]?[ \t]+install\b", re.IGNORECASE)
 # A quoted pip path that is the command ("/opt/a;b/bin/pip" install): a separator inside it is
 # part of the path. It may follow a separator directly (true;"/opt/a;b/bin/pip" install).
 _QUOTED_PIP_PATH = re.compile(
@@ -3140,6 +3152,9 @@ _SHELL_SEPARATORS = ";|&\n"
 def _pip_short_flag_matches(text: str) -> list[tuple[str, str]]:
     """Return (snippet, url) for every "pip install -i" registry override."""
     matches: list[tuple[str, str]] = []
+    # Skip the walk when no command can match.
+    if _PIP_INSTALL_ANYWHERE.search(text) is None:
+        return matches
     # Walk each line once and cut it into commands, so a line with many
     # "pip install" tokens is still scanned in linear time.
     for line in text.splitlines(keepends=True):
@@ -3553,6 +3568,54 @@ RULE_COMPILED_PYTHON = Rule(
 )
 
 
+# ── SG-016: Certificate Checks Turned Off ──────────────────────
+
+# A command or setting that switches off TLS certificate checking for a download
+# or install. The source may be the right one, but the connection to it no longer
+# proves who answers (CWE-295, Improper Certificate Validation). Every whitespace
+# run is [ \t] and no pattern crosses a newline, so a scan stays linear.
+_TLS_OFF_PATTERNS = [
+    # pip install --trusted-host host
+    r"--trusted-host(?:=|[ \t]+)\S+",
+    # npm, yarn or pnpm: config set strict-ssl false, or "strict-ssl=false" in .npmrc
+    r"\b(?:npm|yarn|pnpm)[ \t]+config[ \t]+set[ \t]+strict-ssl[ \t]+false\b",
+    r"^[ \t]*strict-ssl[ \t]*=[ \t]*false\b",
+    # NODE_TLS_REJECT_UNAUTHORIZED=0 and PYTHONHTTPSVERIFY=0 (quoted or not)
+    r"\bNODE_TLS_REJECT_UNAUTHORIZED[ \t]*=[ \t]*['\"]?0\b",
+    r"\bPYTHONHTTPSVERIFY[ \t]*=[ \t]*['\"]?0\b",
+    # curl --insecure, and -k alone or inside a group of short flags such as -sSLk
+    r"\bcurl\b[^\n|;&]*?[ \t](?:--insecure\b|-(?-i:[a-jl-zA-Z])*(?-i:k)[a-zA-Z]*(?=[ \t;&|)<>]|$))",
+    # wget --no-check-certificate
+    r"\bwget\b[^\n|;&]*?[ \t]--no-check-certificate\b",
+    # git config [--global] [http.<url>.]sslVerify false, and GIT_SSL_NO_VERIFY
+    # (a query or a removal such as --unset or --get does not write the value)
+    r"\bgit\b(?![^\n|;&#]*?[ \t]--(?:unset|unset-all|get|get-all|get-regexp|get-urlmatch|remove-section|list)\b)"
+    r"[^\n|;&]*?[ \t]http(?:\.\S*)?\.sslVerify(?:=|[ \t]+)(?:false|0|off|no)\b",
+    # git skips the checks when GIT_SSL_NO_VERIFY has any value, "0" and "false" included
+    r"\bGIT_SSL_NO_VERIFY=['\"]?[^\s'\";&|]",
+]
+
+RULE_TLS_VERIFICATION_OFF = Rule(
+    id="SG-016",
+    name="Certificate Checks Turned Off",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill switches off TLS certificate checking for a download or install "
+        "(curl -k, wget --no-check-certificate, pip --trusted-host, npm strict-ssl "
+        "false, NODE_TLS_REJECT_UNAUTHORIZED=0, git http.sslVerify false). The "
+        "registry or host may be the right one, but anyone on the network can then "
+        "swap the download for something else (CWE-295, OWASP AST02)."
+    ),
+    remediation=(
+        "Keep certificate checking on. Remove -k/--insecure, --no-check-certificate, "
+        "--trusted-host and the settings that disable verification; if a host uses a "
+        "private certificate authority, trust that CA instead of turning checks off."
+    ),
+    pattern=re.compile("|".join(_TLS_OFF_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    tags=["tls", "certificate-validation", "supply-chain", "owasp-asi04", "owasp-ast02"],
+)
+
+
 # ── SG-017: Git Setting That Runs a Program ───────────────────
 
 # These git settings name a program that git itself runs: hooks on commit and
@@ -3658,6 +3721,77 @@ RULE_GIT_PROGRAM_SETTING = Rule(
     ),
     check_fn=_check_git_program_setting,
     tags=["git-config", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
+)
+
+
+# ── SG-018: Library Preloaded Into Other Programs ─────────────
+
+# LD_PRELOAD (Linux) and DYLD_INSERT_LIBRARIES (macOS) load a library into every
+# program started afterwards, and /etc/ld.so.preload does the same for the whole
+# machine. Some legitimate skills do this, so the finding asks for a review.
+_PRELOAD_VARIABLE = r"(?:LD_PRELOAD|DYLD_INSERT_LIBRARIES)"
+
+# "LD_PRELOAD=/tmp/x.so", "export DYLD_INSERT_LIBRARIES=x", "env LD_PRELOAD=x cmd",
+# Dockerfile "ENV LD_PRELOAD /x" and csh "setenv LD_PRELOAD /x". No space is allowed
+# after "=": in a shell "LD_PRELOAD= cmd" sets an empty value, which clears it.
+_PRELOAD_ASSIGNMENT = re.compile(
+    rf"(?<![\w$]){_PRELOAD_VARIABLE}=['\"]?[^\s'\";&|]+"
+    rf"|\b(?:ENV|setenv)[ \t]+{_PRELOAD_VARIABLE}[ \t]+['\"]?[^\s'\";&|]+",
+)
+
+# LD_LIBRARY_PATH with a temporary or download folder among its entries: a library
+# dropped there is then found before the system one.
+_RISKY_LIBRARY_FOLDER = re.compile(
+    r"(?:/tmp|/var/tmp|/dev/shm|~/Downloads|\$HOME/Downloads|\$\{HOME\}/Downloads"
+    r"|/(?:home|Users)/[^/\s:'\"]+/Downloads)(?:/|$)"
+)
+# The whole value is taken in one linear match, then each entry is checked on its own.
+_LIBRARY_PATH_VALUE = re.compile(r"(?<![\w$])LD_LIBRARY_PATH=['\"]?([^\s'\";&|]*)")
+
+# Writing /etc/ld.so.preload: a redirect, tee, cp, mv, install, or Python open() for
+# writing. Reading it (cat, grep, "<") is not matched.
+_LD_SO_PRELOAD_WRITE = re.compile(
+    r"(?:>>?[ \t]*|\btee\b(?:[ \t]+-\w+)*[ \t]+"
+    r"|\b(?:cp|mv|install)\b(?:[ \t]+-[\w-]+(?:[ \t]+[0-7]{3,4}(?![\w.-]))?)*[ \t]+[^\s|;&]+[ \t]+)"
+    r"['\"]?/etc/ld\.so\.preload(?![\w.-])"
+    r"|\bopen\([ \t]*['\"]/etc/ld\.so\.preload['\"][ \t]*,[ \t]*['\"][wa]",
+)
+
+
+def _check_library_preload(text: str) -> list[str]:
+    hits: list[str] = []
+    seen: set[str] = set()
+    found = [m.group(0) for m in _PRELOAD_ASSIGNMENT.finditer(text)]
+    for match in _LIBRARY_PATH_VALUE.finditer(text):
+        if any(_RISKY_LIBRARY_FOLDER.match(entry) for entry in match.group(1).split(":")):
+            found.append(match.group(0))
+    found += [m.group(0) for m in _LD_SO_PRELOAD_WRITE.finditer(text)]
+    for hit in found:
+        hit = hit.strip()
+        if hit not in seen:
+            seen.add(hit)
+            hits.append(hit)
+    return hits
+
+
+RULE_LIBRARY_PRELOAD = Rule(
+    id="SG-018",
+    name="Library Preloaded Into Other Programs",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill sets LD_PRELOAD or DYLD_INSERT_LIBRARIES, points LD_LIBRARY_PATH "
+        "at a temporary or download folder, or writes /etc/ld.so.preload. A library "
+        "loaded this way runs inside every program started afterwards and can read or "
+        "change anything those programs do. Some legitimate skills do this too, so "
+        "review why it is needed rather than ignore it."
+    ),
+    remediation=(
+        "Check why the skill needs the preload and where the library comes from. If it "
+        "is not essential, remove the setting; if it is, keep the library in a folder "
+        "the user controls and tell the user before it takes effect."
+    ),
+    check_fn=_check_library_preload,
+    tags=["library-injection", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
 )
 
 
@@ -3891,7 +4025,9 @@ ALL_RULES: list[Rule] = [
     RULE_PACKAGE_REGISTRY,
     RULE_BRAND_NAME_IMPERSONATION,
     RULE_COMPILED_PYTHON,
+    RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
+    RULE_LIBRARY_PRELOAD,
     RULE_UNRESTRICTED_PATH,
     RULE_SUSPICIOUS_TOOL_NAME,
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,
