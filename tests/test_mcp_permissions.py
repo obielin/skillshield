@@ -224,6 +224,13 @@ CLASSIFICATION_CASES = [
         "Read any file in the project folder and report any files changed in the cache folder.",
         False,
     ),
+    ("Read any file in the project folder and report any files that changed.", False),
+    # A denial of the permission does not grant it.
+    ("Does not make arbitrary HTTP requests.", False),
+    ("Never read any file on the system.", False),
+    ("This tool has no full system access.", False),
+    ("This tool does not read any file on the system.", False),
+    ("The tool has no limits and can read any file on the system.", True),
     (
         "Connect to any host on the domain allowlist or any host on the approved list, "
         "then return a summary.",

@@ -3588,7 +3588,15 @@ _OPERATION_VERB = re.compile(
     r"(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!its )(?<!our )(?<!your )(?<!their )"
     r"\b(?:read|reads|reading|write|writes|writing|delete|deletes|deleting|"
     r"list|lists|listing|access|accesses|accessing|connect|connects|connecting|"
-    r"query|queries|querying|make|makes|making)\b",
+    r"query|queries|querying|make|makes|making|report|reports|reporting)\b",
+    re.IGNORECASE,
+)
+
+# A denial immediately before a permission phrase does not grant it. One word may
+# sit between the negation and the phrase, as in "does not support making", but a
+# phrase that descends from a different noun ("no restrictions on ...") is not a denial.
+_PERMISSION_DENIAL = re.compile(
+    r"\b(?:not|never|no|none|cannot|can't|don't|doesn't|without)\b(?:\s+\w+){0,1}\s*$",
     re.IGNORECASE,
 )
 
@@ -3761,6 +3769,8 @@ def _best_unsafe_permission(text: str) -> re.Match | None:
 
         if kind == "permission":
             close_origin()
+            if _PERMISSION_DENIAL.search(text[max(0, start - 48) : start]):
+                continue
             active = True
             origin_index = priority
             origin_match = match

@@ -10,7 +10,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- SG-102 now checks each tool description in one linear pass, so a local scope no longer excuses a later independent operation after a space, coordinator, `then`, comma, semicolon, period or newline. Comma-separated scope wording and shared-verb continuations such as "Read any file in the project folder or any file in the cache folder" stay safe, while a continuation on the system is still flagged. A scope after a negation is not positive, and a valid scope before a negation stays safe. A file directory still does not excuse network access, or the reverse, and findings keep the first unsafe match by pattern and position.
+- SG-102 now checks each tool description in one linear pass, so a local scope no longer excuses a later operation after a coordinator, `then`, comma, semicolon, period or newline. A shared-verb continuation is recognised after a comma or coordinator such as `and`, `or` or `then`, and not after a space alone: "Read any file in the project folder, or any file on the system" is flagged, while "Read any file in the project folder or any file in the cache folder" stays safe. A scope after a negation is not positive, a valid scope before a negation stays safe, and a permission the description denies ("Does not make arbitrary HTTP requests.") is not flagged. A file directory still does not excuse network access, or the reverse, and findings keep the first unsafe match by pattern and position.
 
 ### Changed
 
