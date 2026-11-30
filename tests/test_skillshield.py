@@ -3105,6 +3105,28 @@ class TestTlsVerificationOffRule:
     def test_near_misses_are_not_flagged(self, text):
         assert RULE_TLS_VERIFICATION_OFF.match(text) == []
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "curl -k>out https://example.com/file",
+            "git config http.sslVerify false # inspect with --get",
+            "GIT_SSL_NO_VERIFY=0 git fetch",
+        ],
+    )
+    def test_redirect_comment_and_any_git_ssl_value_are_flagged(self, text):
+        assert RULE_TLS_VERIFICATION_OFF.match(text) != []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "curl -K>cfg https://example.com/file",
+            "unset GIT_SSL_NO_VERIFY",
+            "GIT_SSL_NO_VERIFY= git fetch",
+        ],
+    )
+    def test_config_file_unset_and_empty_value_are_not_flagged(self, text):
+        assert RULE_TLS_VERIFICATION_OFF.match(text) == []
+
     def test_long_unbroken_input_scans_in_linear_time(self):
         import time
 
