@@ -663,10 +663,12 @@ class SkillScanner:
             walk_errors.append((Path(error.filename) if error.filename else base, error))
 
         all_files: list[Path] = []
-        for root, _directories, filenames in os.walk(
-            base, topdown=True, onerror=record_walk_error
-        ):
-            all_files.extend(Path(root, filename) for filename in filenames)
+        for root, _directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
+            # Regular files only, symlinks to one included: a named pipe or device in a
+            # skill folder would block the scan when opened.
+            all_files.extend(
+                path for path in (Path(root, name) for name in filenames) if path.is_file()
+            )
             if not recursive:
                 break
         all_files.sort()

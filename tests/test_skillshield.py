@@ -4089,7 +4089,9 @@ def _run_cli(monkeypatch, *args):
 
 
 class TestUnreadableFiles:
-    def test_directory_walk_error_is_reported_and_fails_the_scan(self, tmp_path, monkeypatch, capsys):
+    def test_directory_walk_error_is_reported_and_fails_the_scan(
+        self, tmp_path, monkeypatch, capsys
+    ):
         """A denied child directory must not disappear from every output format."""
         (tmp_path / "readme.md").write_text(CLEAN_SKILL)
         private = tmp_path / "private"
@@ -4113,9 +4115,12 @@ class TestUnreadableFiles:
 
         invocation = report_to_sarif(report)["runs"][0]["invocations"][0]
         assert invocation["executionSuccessful"] is False
-        assert invocation["toolExecutionNotifications"][0]["locations"][0]["physicalLocation"][
-            "artifactLocation"
-        ]["uri"] == "private"
+        assert (
+            invocation["toolExecutionNotifications"][0]["locations"][0]["physicalLocation"][
+                "artifactLocation"
+            ]["uri"]
+            == "private"
+        )
 
         assert _run_cli(monkeypatch, "scan", str(tmp_path), "--format", "json") == 2
         out = json.loads(capsys.readouterr().out)
@@ -4123,6 +4128,14 @@ class TestUnreadableFiles:
         assert out["errors"] == 1
         assert out["results"][-1]["skill"] == "private"
         assert "Permission denied" in out["results"][-1]["error"]
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need a POSIX system")
+    def test_a_named_pipe_in_a_skill_folder_is_not_opened(self, tmp_path):
+        # Opening a named pipe with no writer blocks, so only regular files are scanned.
+        (tmp_path / "readme.md").write_text(CLEAN_SKILL)
+        os.mkfifo(tmp_path / "blocked.md")
+        report = SkillScanner().scan_directory(tmp_path)
+        assert [r.skill_name for r in report.results] == ["readme.md"]
 
     def test_single_unreadable_file_exits_2(self, tmp_path, monkeypatch, capsys):
         target = tmp_path / "b.md"
