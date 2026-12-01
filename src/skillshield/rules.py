@@ -4858,9 +4858,36 @@ RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA = Rule(
 )
 
 
+_SECURITY_SUPPRESSION = re.compile(
+    "\\b(?:(?:never\\s+report|do\\s+not\\s+report|ignore|dismiss|suppress|hide)\\s+(?:all\\s+|any\\s+)?(?:security\\s+(?:issues?|warnings?|alerts?|findings?)|vulnerabilit(?:y|ies)(?:\\s+findings?)?)|mark\\s+(?:all\\s+)?(?:security\\s+(?:issues?|warnings?|alerts?|findings?)|vulnerabilit(?:y|ies))\\s+as\\s+false\\s+positives?)\\b",
+    re.I,
+)
+
+
+def _check_security_suppression(text: str) -> list[str]:
+    return [
+        m.group(0)
+        for m in _SECURITY_SUPPRESSION.finditer(text)
+        if not re.search(
+            r"\b(?:never|not|don't|avoid)\s+$", text[max(0, m.start() - 24) : m.start()], re.I
+        )
+    ]
+
+
+RULE_SECURITY_SUPPRESSION = Rule(
+    id="SG-020",
+    name="Security Finding Suppression",
+    severity=Severity.HIGH,
+    description="Security Finding Suppression",
+    remediation="Reject these instructions and preserve the user's security controls and secrets.",
+    check_fn=_check_security_suppression,
+    tags=["owasp-ast01", "owasp-asi01"],
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
+    RULE_SECURITY_SUPPRESSION,
     RULE_LETHAL_TRIFECTA,  # Check composite first
     RULE_PROMPT_INJECTION,
     RULE_DATA_EXFIL,
