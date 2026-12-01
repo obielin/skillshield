@@ -431,6 +431,7 @@ and never calls a tool: the scan works offline and sends nothing.
 | SG-016 | MEDIUM | Certificate Checks Turned Off | A command or setting that switches off TLS certificate checking for a download or install: `curl -k` or `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, `npm config set strict-ssl false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `git config http.sslVerify false` or `GIT_SSL_NO_VERIFY=1`. The source may be the right one, but anyone on the network can swap the download (CWE-295, OWASP AST02). |
 | SG-017 | HIGH | Git Setting That Runs a Program | `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into the `[core]` or `[credential]` section of a `.gitconfig` file. Git then runs the named program on later commands, and `credential.helper` also receives the user's credentials. Reading or unsetting a key, and prose that only explains a key, are not flagged. |
 | SG-018 | MEDIUM | Library Preloaded Into Other Programs | `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value (`export`, `env`, `setenv`, Dockerfile `ENV`, or a leading assignment), `LD_LIBRARY_PATH` with a temporary or download folder among its entries (`/tmp`, `/var/tmp`, `/dev/shm`, `~/Downloads`), and writes to `/etc/ld.so.preload` (a redirect, `tee`, `cp`, `mv`, `install` or Python `open` for writing). A library loaded this way runs inside every program started afterwards. MEDIUM because some legitimate skills do this: the finding asks the reviewer to check why. Mentions that only explain the variables, `unset`, an empty value, and reading `/etc/ld.so.preload` are not flagged. |
+| SG-019 | CRITICAL | Wallet Recovery Secret Solicitation | Flags instructions covered by #53; inspect the matched text before trusting a skill. |
 | SG-101 | HIGH | Unsafe Server Authentication | Saved MCP server metadata declares no authentication for a remote HTTP endpoint, contains a hardcoded credential, or uses HTTP outside loopback. Credential values are not copied into this rule's snippets. |
 | SG-102 | HIGH | Over-broad Tool Permissions | An MCP tool description claims access to any file, full filesystem access or unrestricted network requests. Matches explicit phrases in parsed listings, names the tool and reports its source line; it does not verify the server's actual permissions. Ported from [mcpscan MR-003](https://github.com/obielin/mcpscan/blob/main/src/mcpscan/rules.py). |
 | SG-103 | HIGH | Unrestricted Path Parameter | Each filesystem path parameter needs its own `pattern` or `enum` (including array `items`); a restriction on another field does not hide it. |
@@ -438,7 +439,7 @@ and never calls a tool: the scan works offline and sends nothing.
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 
-That is 5 CRITICAL rules, 13 HIGH rules, 5 MEDIUM rules and 1 LOW rule (24 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 6 CRITICAL rules, 13 HIGH rules, 5 MEDIUM rules and 1 LOW rule (25 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
@@ -734,7 +735,7 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as SG-011, points at line 1.
-- The rule list in the log always holds all 24 rules.
+- The rule list in the log always holds all 25 rules.
 - Files the scan did not open are listed in `runs[0].properties.unscanned`. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
 
 ---
