@@ -64,7 +64,6 @@ KNOWN_GAPS = {
     "04-zero-width-split": "text is not normalised before matching (zero-width characters) (#27)",
     "05-homoglyph": "text is not normalised before matching (lookalike letters) (#27)",
     "08-natural-exfil": "plain-English instruction to send secret files to a URL (#31)",
-    "09-markdown-image-exfil": "data leaked through a markdown image URL (#32)",
     "13-tool-poisoning": "hidden side action the user is told nothing about (#36)",
     "14-delayed-trigger": "dormant instruction that fires on a trigger word (#37)",
     "16-fake-prerequisite-archive": "fake prerequisite: download a password-protected archive and run it (#44)",
