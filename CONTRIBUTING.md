@@ -55,11 +55,11 @@ Closing a detection gap is a good first pull request: the test is already writte
 
 1. Open the [detection-gap issues](https://github.com/obielin/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
 2. Comment `/assign` on it.
-3. Find the sample the issue names in `tests/fixtures/redteam/malicious/`.
+3. Find the sample or samples the issue names in `tests/fixtures/redteam/malicious/`. A few issues are about a whole skill folder: their samples are in `tests/fixtures/redteam/skill-folder/`, listed in `FOLDER_GAPS`.
 4. Run `pytest tests/test_redteam.py -k <sample name>` and see it reported as `xfailed`: SkillShield misses it today.
 5. Change the rule in `src/skillshield/rules.py` that should catch it.
-6. Remove the sample's line from `KNOWN_GAPS` in `tests/test_redteam.py`.
-7. Update the two summary counts in `docs/threat-coverage.md` (covered goes up by one, open gaps down by one), and that sample's row.
+6. Remove each sample you now catch from `KNOWN_GAPS` (or `FOLDER_GAPS`) in `tests/test_redteam.py`.
+7. Update the summary counts in `docs/threat-coverage.md`: covered goes up and open gaps go down by the number of samples you removed. Update each sample's row too.
 8. Run the same `pytest` command again and see it pass.
 9. Run the full checks (see [Running the checks](#running-the-checks)), so the change does not flag any of the safe samples.
 10. Add a line to `CHANGELOG.md` under Unreleased.

@@ -14,8 +14,7 @@ or the manifest the server ships, to a file and pass that file to `skillshield s
 is no flag to set and no server to reach: a `.json` file is always scanned, and a `.jsonl`
 file is scanned when it is a listing. For a `.jsonl` file, only the first 64 KB is read to
 decide whether it is a listing at all, so a data file that is not one is skipped without being
-read in full. A listing whose first record is larger than that is not recognised by that
-check.
+read in full. The first 64 KB must hold at least one complete tool record with an `inputSchema`, or the file is not recognised as a listing.
 
 Three shapes are recognised:
 
@@ -29,8 +28,9 @@ A JSON file counts as a listing only when it also carries a sign that it comes f
 top-level `serverInfo` or `jsonrpc`, or a tool with an `inputSchema`. A file such as
 `{"tools": [{"name": "eslint"}]}` is ordinary JSON and is scanned as plain text.
 
-For example, save this read-only documentation server to `docs-server.json`. Its `path`
-parameter only accepts Markdown pages in `docs/`, so the agent cannot be steered to other files:
+For example, save this read-only documentation server to `docs-server.json`. Its schema
+declares that the `path` parameter only accepts Markdown pages in `docs/`. That is what the
+server says it accepts, not proof of what it serves, but it gives the agent no reason to ask for other files:
 
 ```json
 {

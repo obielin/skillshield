@@ -61,13 +61,13 @@ jobs:
         with:
           path: skills
       - uses: github/codeql-action/upload-sarif@v4
-        if: always()
+        if: always() && steps.skillshield.outputs.sarif-file != ''
         with:
           sarif_file: ${{ steps.skillshield.outputs.sarif-file }}
           category: skillshield
 ```
 
-`if: always()` uploads the report even when the scan step fails. Findings then show under **Security > Code scanning alerts**, linked to the file and line.
+The `if:` line uploads the report even when the scan step fails because of findings, and skips the upload when the scan stopped before writing a report. Findings then show under **Security > Code scanning alerts**, linked to the file and line.
 
 ## Other CI systems
 

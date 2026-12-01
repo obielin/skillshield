@@ -52,6 +52,8 @@ Exit codes match a folder scan: `0` below the chosen threshold, `1` at or above 
 A directory scan reads every file with one of these extensions, in all subdirectories:
 `.md`, `.mdc`, `.txt`, `.yaml`, `.yml`, `.json`, `.py`, `.js`, `.ts`, `.sh`, `.bash`, `.toml`, `.xml`, `.html`.
 
+It skips tooling folders: `.git`, `node_modules`, `__pycache__`, `.tox` and `.mypy_cache`, and a `venv` or `.venv` folder that holds a `pyvenv.cfg`. Compiled Python in them is still read (see below).
+
 It also scans extensionless `.cursorrules`, `.windsurfrules` and `.clinerules` files, plus every file under `.clinerules/`. Roo Code's [documented rule files](https://github.com/RooCodeInc/Roo-Code/blob/main/apps/docs/docs/features/custom-instructions.md) (`.roorules`, `.roorules-*`, `.roo/rules/` and `.roo/rules-*/`) and Zed's [`.rules` instruction file](https://zed.dev/docs/ai/instructions) are included too. Continue's [`.continue/rules/` Markdown and YAML files](https://docs.continue.dev/customize/deep-dives/rules) already use supported extensions.
 
 `.pyc` and `.pyo` files are always collected as well, wherever they sit, including `.git`, `.venv`, `node_modules` and `__pycache__`. They are not part of the extension list above, so passing `extensions` cannot switch the compiled-Python check off. Every other file the scan does not open is listed in `unscanned`.
