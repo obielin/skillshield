@@ -6,7 +6,7 @@ Please read this whole page before you open a pull request. The pull request tem
 
 ## Why contribute here
 
-- **The scope is small and the code is readable.** Five modules, no runtime dependencies, and a test suite that runs in under a second. You can understand the whole project in an afternoon.
+- **The scope is small and the code is readable.** Five modules, no runtime dependencies, and a test suite that runs in about a minute. You can understand the whole project in an afternoon.
 - **Rules are a natural first contribution.** Each rule is one self-contained block in `src/skillshield/rules.py` with its own tests, so a new rule rarely touches anything else.
 - **Every PR gets a human review.** A maintainer reads each one by hand. You will get specific feedback, not a bot verdict.
 - **You get credit.** Merged work is credited to you in [CHANGELOG.md](CHANGELOG.md), and regular contributors take on more of the project over time (see the [contributor ladder](GOVERNANCE.md#contributor-ladder)).
@@ -48,6 +48,24 @@ If an issue already exists, link it in your PR with `Fixes #123`.
 6. Run the checks (see [Running the checks](#running-the-checks)).
 7. Commit and push to your fork.
 8. Open a pull request against `main`.
+
+## Your first contribution
+
+Closing a detection gap is a good first pull request: the test is already written, so you know when you are done.
+
+1. Open the [detection-gap issues](https://github.com/obielin/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
+2. Comment `/assign` on it.
+3. Find the sample the issue names in `tests/fixtures/redteam/malicious/`.
+4. Run `pytest tests/test_redteam.py -k <sample name>` and see it reported as `xfailed`: SkillShield misses it today.
+5. Change the rule in `src/skillshield/rules.py` that should catch it.
+6. Remove the sample's line from `KNOWN_GAPS` in `tests/test_redteam.py`.
+7. Update the two summary counts in `docs/threat-coverage.md` (covered goes up by one, open gaps down by one), and that sample's row.
+8. Run the same `pytest` command again and see it pass.
+9. Run the full checks (see [Running the checks](#running-the-checks)), so the change does not flag any of the safe samples.
+10. Add a line to `CHANGELOG.md` under Unreleased.
+11. Open the pull request with `Fixes #<issue number>`.
+
+If you get stuck, ask on the issue. A half-finished attempt with a question is welcome.
 
 ## Running the checks
 
