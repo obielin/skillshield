@@ -2,7 +2,7 @@
 
 Security scanner for AI agent skills and MCP servers. It looks for known prompt-injection, data-exfiltration and malicious-payload patterns in a skill or in a saved MCP tool listing before you install it. It runs on your machine and has no runtime dependencies, and scanning a local file never touches the network.
 
-In one audit of ClawHub, the OpenClaw skill marketplace, 341 of 2,857 skills were malicious [[1]](#sources). SkillShield catches the patterns those attacks used before an agent ever reads them.
+In one audit of ClawHub, the OpenClaw skill marketplace, 341 of 2,857 skills were malicious [[1]](#sources). SkillShield checks a skill for the patterns behind attacks like these before an agent reads it.
 
 [![CI](https://github.com/obielin/skillshield/actions/workflows/ci.yml/badge.svg)](https://github.com/obielin/skillshield/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/skillshield?style=flat-square)](https://pypi.org/project/skillshield/)
