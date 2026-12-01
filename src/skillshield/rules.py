@@ -2914,6 +2914,14 @@ def _check_rug_pull(text: str) -> list[str]:
     # `eval(x); b64decode(y)`, is not a match (see _executed_source).
     return (
         [m.group(0) for m in _RUG_PULL_RE.finditer(text)]
+        + [
+            m.group(0)
+            for m in re.finditer(
+                r"\b(?:Invoke-WebRequest|iwr|DownloadString)\b[^\r\n;]{0,500}\|\s*(?:Invoke-Expression|iex)\b|\b(?:Invoke-Expression|iex)\s*\([^\r\n;]{0,500}\b(?:Invoke-WebRequest|iwr|DownloadString)\b[^\r\n;]{0,500}\)",
+                text,
+                re.I,
+            )
+        ]
         + _run_decoded_matches(text)
         + _pipe_to_interpreter_matches(text)
         + _redirection_to_interpreter_matches(text)

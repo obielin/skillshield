@@ -6,6 +6,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- Directory scans include extensionless shebang scripts and Windows/Ruby/Perl/AppleScript files; SG-006 detects PowerShell download-and-execute forms (#40).
+
+
 - SG-016, Certificate Checks Turned Off (MEDIUM): flags `curl -k` and `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, `npm config set strict-ssl false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `git config http.sslVerify false` and `GIT_SSL_NO_VERIFY` set to any value, which leave a download open to a swap on the network (CWE-295, OWASP AST02) (#106, by @MaxonT).
 - SG-017, Git Setting That Runs a Program (HIGH): flags `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into a `.gitconfig` file, however many options come before `config` (#104, by @MaxonT).
 - SG-018, Library Preloaded Into Other Programs (MEDIUM): flags `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value, `LD_LIBRARY_PATH` pointing at a temporary or download folder, and writes to `/etc/ld.so.preload` (#103, by @MaxonT).

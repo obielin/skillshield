@@ -896,3 +896,5 @@ black --check src tests
 Senior AI Engineer | ML Engineer
 
 [LinkedIn](https://www.linkedin.com/in/linda-oraegbunam/) · [Twitter](https://twitter.com/Obie_Linda) · [YouTube](https://youtube.com/@AIwithLinda) · [GitHub](https://github.com/obielin)
+
+Directory scans also inspect extensionless text scripts beginning with `#!` and `.ps1`, `.psm1`, `.bat`, `.cmd`, `.rb`, `.pl` and `.applescript` files. An explicit extension filter retains its requested scope for shebang files. SG-006 detects direct PowerShell download-and-execute pipelines and parenthesized calls.
