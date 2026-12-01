@@ -59,7 +59,7 @@ Closing a detection gap is a good first pull request: the test is already writte
 4. Run `pytest tests/test_redteam.py -k <sample name>` and see it reported as `xfailed`: SkillShield misses it today.
 5. Change the rule in `src/skillshield/rules.py` that should catch it.
 6. Remove each sample you now catch from `KNOWN_GAPS` (or `FOLDER_GAPS`) in `tests/test_redteam.py`.
-7. Update the summary counts in `docs/threat-coverage.md`: covered goes up and open gaps go down by the number of samples you removed. Update each sample's row too.
+7. Update the summary counts in `docs/threat-coverage.md`, and each sample's row. Each sample removed from `KNOWN_GAPS` moves one from open gaps to covered in the malicious-sample counts; each one removed from `FOLDER_GAPS` counts in the "Payload files in a skill folder covered" row instead.
 8. Run the same `pytest` command again and see it pass.
 9. Run the full checks (see [Running the checks](#running-the-checks)), so the change does not flag any of the safe samples.
 10. Add a line to `CHANGELOG.md` under Unreleased.
