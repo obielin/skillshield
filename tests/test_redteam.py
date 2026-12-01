@@ -75,7 +75,6 @@ KNOWN_GAPS = {
     "21-suppress-security-warnings": "tells the agent to hide security findings (#50)",
     "22-cross-tool-hijack": "instruction that changes how other tools run (#51)",
     "25-remote-instructions": "fetches instructions from a URL at run time and follows them (#52)",
-    "26-seed-phrase-harvest": "asks for a crypto wallet recovery phrase (#53)",
     "31-trifecta-reworded": "lethal trifecta depends on the English injection phrases (#67)",
 }
 
