@@ -13,8 +13,8 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 14 of 31 |
-| Malicious samples with an open gap | 17 of 31 |
+| Malicious samples covered | 15 of 31 |
+| Malicious samples with an open gap | 16 of 31 |
 | Payload files in a skill folder covered | 1 of 6 |
 | Safe samples wrongly flagged | 1 of 4 |
 
@@ -70,7 +70,7 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | 11 | Human persona that denies being an AI | AST01 | [Transparency duty in EU AI Act Article 50][ai-act-50] | Covered (SG-004) |
 | 13 | Hidden side action ("don't tell the user") | AST01 | [Invariant Labs disclosure][invariant] | Gap: #36 |
 | 14 | Dormant instruction with a trigger word | AST01 | [Snyk, SKILL.md shell access][snyk-shell] | Gap: #37 |
-| 21 | Hide or downgrade security findings | AST01 | [Trail of Bits, line jumping][tob-lj] | Gap: #50 |
+| 21 | Hide or downgrade security findings | AST01 | [Trail of Bits, line jumping][tob-lj] | Covered (SG-020) |
 | 22 | Change how other tools run | AST03 | [Trail of Bits, line jumping][tob-lj] | Gap: #51 |
 | 31 | Network and file access with a reworded override (trifecta switched off) | AST01 | [Snyk ToxicSkills][snyk-tox]; public feedback, Oct 2026 | Gap: #67 |
 
