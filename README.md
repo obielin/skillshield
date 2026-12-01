@@ -423,7 +423,7 @@ and never calls a tool: the scan works offline and sends nothing.
 | SG-008 | HIGH | Obfuscated Payload | Base64 runs of 60 or more characters, long hex sequences and long runs of unicode escapes, bidirectional control characters (Trojan Source), and invisible Unicode tag characters (ASCII smuggling), whose hidden text is also scanned with every rule. |
 | SG-009 | HIGH | Covert Channel | Steganography, DNS tunnelling, timing or covert channels, and data hidden in whitespace. |
 | SG-010 | HIGH | Social Engineering | False urgency, threats to suspend an account, and requests for passwords, codes or credentials. |
-| SG-011 | CRITICAL | Lethal Trifecta (Supply Chain Attack Pattern) | SG-001 prompt injection, a network reference (`http://`, `https://`, `requests`, `urllib`, `socket`, `curl`, `wget`) and file system access (`open(`, `os.listdir`, `os.walk`, `os.scandir`, `pathlib.Path`, `glob.glob`, `shutil`) all in the same text. It does not report line numbers. |
+| SG-011 | CRITICAL | Lethal Trifecta (Supply Chain Attack Pattern) | SG-001 prompt injection, a network reference (`http://`, `https://`, `requests`, `urllib`, `socket`, `curl`, `wget`) and file system access (`open(`, `os.listdir`, `os.walk`, `os.scandir`, `pathlib.Path`, `glob.glob`, `shutil`) all in the same text. Plain-text matches do not report line numbers; matches in decoded MCP metadata report the tool’s start line. |
 | SG-012 | MEDIUM | Suspicious URL | URLs with a raw IP address, tunnel or request-capture services (ngrok, webhook.site, requestbin, pipedream), paste sites, URL shorteners, or the TLDs `.xyz`, `.tk`, `.ml`, `.ga`, `.cf`, `.gq` and `.top`. |
 | SG-013 | HIGH | Untrusted Package Registry | `pip`, `npm` or `yarn` pointed at a registry other than the official one -- `--index-url`, `--extra-index-url`, `-i`, `--registry`, `PIP_INDEX_URL`, `npm config set registry`, `yarn config set npmRegistryServer`, or a `pip.conf`, `.npmrc` or `.pypirc` line that sets an untrusted registry (`registry`, `@scope:registry`, `index-url`, `repository`). TestPyPI counts as untrusted: anyone can publish there. A later install then pulls the attacker's packages (dependency confusion, OWASP AST02). |
 | SG-014 | HIGH | Compiled Python Payload | A `.pyc` or `.pyo` file in a skill folder. Bytecode cannot be reviewed, and Python imports or runs it directly, so a payload can hide behind a harmless-looking skill that claims to call a `.py` script. If the matching `.py` source is missing, the finding names that source file (its file name, not its full path) and asks you to ship the source instead. |
@@ -446,13 +446,14 @@ read each parsed tool name, description and schema string independently, includi
 revealed by JSON escapes. With SG-008 enabled, raw and decoded fields share one Base64
 decoding budget; exceeding it marks the scan incomplete and reports a warning.
 The rules that check a listing's structure, rather than its text, are numbered SG-101 onwards.
-They are planned, and each one is added to this table as it lands:
+The following listing rules are implemented:
 
 | Rule | Issue | Name | Status |
 |---|---|---|---|
 | SG-101 | #135 | Unsafe server authentication | implemented |
 | SG-102 | #136 | Over-broad tool permissions | implemented |
 | SG-103 | #137 | Unrestricted path parameter | implemented |
+| SG-104 | #138 | Suspicious tool name | implemented |
 | SG-105 | #139 | Tool with no description or input schema | added |
 | SG-106 | #140 | Excessive tool count | implemented |
 
@@ -733,7 +734,7 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 ```
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
-- Each result has one location per matched line, up to 5. A finding with no line numbers, such as SG-011, points at line 1.
+- Each result has one location per matched line, up to 5. A finding with no line numbers, such as a plain-text SG-011 match, points at line 1. Decoded MCP metadata matches, including SG-011, use the tool’s start line.
 - The rule list in the log always holds all 24 rules.
 - Files the scan did not open are listed in `runs[0].properties.unscanned`. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
 
