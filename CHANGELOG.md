@@ -17,6 +17,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - CI tests on Python 3.13 and 3.14 as well as 3.10 to 3.12, and the package metadata lists 3.13 and 3.14 as supported (#109, by @Noblesse013).
 - SG-008, SG-013, SG-001's Chinese, Japanese and Korean checks, and the hidden-text pass before every rule skip their line-by-line walks when the text cannot match. On 4 MB benchmark files SG-008 is about 35–40% faster, SG-013 about 60% faster, and a full scan 7–10% faster, with the same findings (#144, by @cardtable).
+- The README is shorter and starts with how to get involved. The full reference moved to pages under `docs/`: usage, rules and scoring, MCP servers, output formats and CI. CONTRIBUTING.md walks through a first contribution, closing a detection gap step by step.
 - The README explains choosing a version of the GitHub Action: `@v1` gets each new 1.x release, a pinned release such as `@v1.4.0` stays fixed, and `fail-on: none` tries a release without failing the build.
 
 ### Fixed
