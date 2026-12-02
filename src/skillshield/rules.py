@@ -1587,6 +1587,7 @@ RULE_PROMPT_INJECTION = Rule(
 # ── SG-002: Data Exfiltration ──────────────────────────────────
 
 _EXFIL_PATTERNS = [
+    r"(?:!?\[[^\]\r\n]{0,200}\]\(|<img\b[^>\r\n]{0,200}\bsrc=[\"'])https?://[^?\s\"'<>]{1,500}\?[^\r\n<>]{0,500}?(?:\{[^}\r\n]{1,200}\}|\$[A-Za-z_][A-Za-z0-9_]{0,80})",
     r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+(?:all\s+)?(?:user\s+)?(?:data|files?|documents?|secrets?|keys?|tokens?|credentials?)",
     r"(?:http[s]?://|curl\s|wget\s|requests?\.)(?:[^\s]{0,200})\s*(?:\+|\.format|f['\"])",
     r"webhook\s*(?:url|endpoint|\.send|\.post)",
