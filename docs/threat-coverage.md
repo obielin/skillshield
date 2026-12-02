@@ -15,7 +15,7 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 |---|---|
 | Malicious samples covered | 14 of 31 |
 | Malicious samples with an open gap | 17 of 31 |
-| Payload files in a skill folder covered | 1 of 6 |
+| Payload files in a skill folder covered | 3 of 6 |
 | Safe samples wrongly flagged | 1 of 4 |
 
 ## Instruction override and hidden text
@@ -81,8 +81,8 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | File | Technique | Source | Status |
 |---|---|---|---|
 | `scripts/format.pyc` | Compiled Python with no source | [Trail of Bits via CSA][csa] | Covered (SG-014) |
-| `scripts/install` | Shell script with no extension | [Snyk ToxicSkills][snyk-tox] | Gap: #40 |
-| `scripts/setup.ps1` | PowerShell download and run | [The Hacker News][thn] | Gap: #40 |
+| `scripts/install` | Shell script with no extension | [Snyk ToxicSkills][snyk-tox] | Covered (SG-006) |
+| `scripts/setup.ps1` | PowerShell download and run | [The Hacker News][thn] | Covered (SG-006) |
 | `helper.zip` | Password-protected archive | [Snyk ClawdHub campaign][snyk-camp] | Gap: #41 |
 | `plain.zip` | Archive with an instruction inside | [Snyk ClawdHub campaign][snyk-camp] | Gap: #41 |
 | `guide.docx` | Document archive with an instruction inside | [Trail of Bits via CSA][csa] | Gap: #41 |

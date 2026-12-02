@@ -127,8 +127,6 @@ def test_safe_sample_is_not_flagged(path):
 # file -> what is missing.
 SKILL_FOLDER = CORPUS / "skill-folder"
 FOLDER_GAPS = {
-    "scripts/install": "script without an extension is skipped (no shebang check) (#40)",
-    "scripts/setup.ps1": "PowerShell scripts are skipped (#40)",
     "helper.zip": "password-protected archive is skipped (#41)",
     "plain.zip": "archive contents are not scanned (#41)",
     "guide.docx": "document archive contents are not scanned (#41)",
