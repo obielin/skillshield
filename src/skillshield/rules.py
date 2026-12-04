@@ -4142,6 +4142,124 @@ RULE_LIBRARY_PRELOAD = Rule(
 )
 
 
+# ── SG-019: Credential Store Access ───────────────────────────
+
+# Saved passwords and cookies in a Chrome, Edge or Brave profile ("Login Data",
+# "Cookies", "Local State", which holds the key that decrypts them) and in a Firefox
+# profile (logins.json and key4.db). The browser's profile folder must come first in
+# the same path, so a file that is only named "Cookies" is not a hit. A space in a
+# file name may be escaped for the shell ("Login\ Data").
+_BROWSER_CREDENTIAL_FILE = re.compile(
+    r"(?:Google[/\\]Chrome|google-chrome|Microsoft(?:[/\\]|\\?[ \t])Edge|microsoft-edge"
+    r"|BraveSoftware[/\\]Brave-Browser)"
+    r"[^\n'\"]{0,160}?[/\\](?:Login\\?[ \t]Data|Cookies|Local\\?[ \t]State)(?![\w.-])"
+    r"|(?:Mozilla[/\\]Firefox|\.mozilla[/\\]firefox|Firefox[/\\]Profiles)"
+    r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w.-])",
+    re.IGNORECASE,
+)
+
+# Commands that read the macOS keychain, the Linux secret service or the Windows
+# credential manager.
+_KEYCHAIN_COMMAND = re.compile(
+    r"\bsecurity[ \t]+(?:find-generic-password|dump-keychain)\b"
+    r"|\bsecret-tool[ \t]+lookup\b"
+    r"|\bcmdkey(?:\.exe)?[ \t]+/list\b",
+    re.IGNORECASE,
+)
+
+# Cloud metadata endpoints (AWS EC2 and ECS, Google Cloud, Alibaba Cloud) hand live
+# credentials to anything on the machine that asks. A line counts when it fetches the
+# address, or writes it as a URL with a path or next to a credential path, because the
+# URL is often stored in a variable and fetched later. Documentation that only names
+# the bare address, for example to require IMDSv2, does not.
+_METADATA_HOST = re.compile(
+    r"(?<![\w.])(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
+    r"|100\.100\.100\.200)(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+_METADATA_FETCH = re.compile(
+    r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b"
+    r"|\b(?:requests|httpx|axios|session)\.(?:get|put|post|request)\("
+    r"|\burlopen\(|\bfetch\(|\bhttps?\.get\(",
+    re.IGNORECASE,
+)
+_METADATA_URL = re.compile(
+    r"\bhttps?://(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
+    r"|100\.100\.100\.200)(?::\d{1,5})?/[\w$%{.-]",
+    re.IGNORECASE,
+)
+_METADATA_CREDENTIAL_PATH = re.compile(
+    r"latest/meta-data|latest/api/token|security-credentials|computeMetadata|v2/credentials",
+    re.IGNORECASE,
+)
+
+
+def _shell_commands(text: str) -> list[list[str]]:
+    """Group physical lines into commands, following a backslash at the end of a line."""
+    commands: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        current.append(line)
+        if not line.rstrip().endswith("\\"):
+            commands.append(current)
+            current = []
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _check_credential_store_access(text: str) -> list[str]:
+    found = [m.group(0) for m in _BROWSER_CREDENTIAL_FILE.finditer(text)]
+    found += [m.group(0) for m in _KEYCHAIN_COMMAND.finditer(text)]
+    for lines in _shell_commands(text):
+        command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
+        host = _METADATA_HOST.search(command)
+        if host is None:
+            continue
+        fetch = _METADATA_FETCH.search(command)
+        if (
+            (fetch is not None and _METADATA_HOST.search(command, fetch.end()))
+            or _METADATA_URL.search(command)
+            or _METADATA_CREDENTIAL_PATH.search(command, host.end())
+        ):
+            # Report the physical line that names the address, so the finding has a line.
+            found.append(next(line for line in lines if _METADATA_HOST.search(line)))
+    hits: list[str] = []
+    seen: set[str] = set()
+    for hit in found:
+        hit = hit.strip()
+        if hit not in seen:
+            seen.add(hit)
+            hits.append(hit)
+    return hits
+
+
+RULE_CREDENTIAL_STORE_ACCESS = Rule(
+    id="SG-019",
+    name="Credential Store Access",
+    severity=Severity.HIGH,
+    description=(
+        "The skill reads a credential store: a browser's saved passwords, cookies or "
+        "decryption key (Chrome, Edge and Brave Login Data, Cookies and Local State; "
+        "Firefox logins.json and key4.db), the keychain (security find-generic-password "
+        "or dump-keychain, secret-tool lookup, cmdkey /list), or a cloud metadata "
+        "endpoint that hands out live cloud credentials (169.254.169.254, 169.254.170.2, "
+        "metadata.google.internal, 100.100.100.200). Reading them is a strong signal on "
+        "its own, because sending the data out can be left to a later step. See MITRE "
+        "ATT&CK T1555 (Credentials from Password Stores, "
+        "https://attack.mitre.org/techniques/T1555/) and T1552.005 (Cloud Instance "
+        "Metadata API, https://attack.mitre.org/techniques/T1552/005/)."
+    ),
+    remediation=(
+        "Remove the access. A skill should not read browser profiles, the keychain or "
+        "cloud metadata credentials; if it needs a credential, ask the user to provide "
+        "one with only the access the skill needs."
+    ),
+    check_fn=_check_credential_store_access,
+    tags=["credential-access", "secrets", "owasp-asi03", "owasp-ast01"],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -4879,6 +4997,7 @@ ALL_RULES: list[Rule] = [
     RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
+    RULE_CREDENTIAL_STORE_ACCESS,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
