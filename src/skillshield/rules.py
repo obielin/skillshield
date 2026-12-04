@@ -4147,8 +4147,9 @@ RULE_LIBRARY_PRELOAD = Rule(
 # Saved passwords and cookies in a Chrome, Edge or Brave profile ("Login Data",
 # "Cookies", "Local State", which holds the key that decrypts them) and in a Firefox
 # profile (logins.json and key4.db). The browser's profile folder must come first in
-# the same path, so a file that is only named "Cookies" is not a hit. A space in a
-# file name may be escaped for the shell ("Login\ Data").
+# the same path, so a file that is only named "Cookies" is not a hit. The path is read
+# one shell word at a time (_PATH_WORD), so `google-chrome https://example.com/Cookies`
+# is not a hit either; a space in it may be quoted or escaped ("Login\ Data").
 _BROWSER_CREDENTIAL_FILE = re.compile(
     r"(?:Google[/\\]Chrome|google-chrome|Microsoft(?:[/\\]|\\?[ \t])Edge|microsoft-edge"
     r"|BraveSoftware[/\\]Brave-Browser)"
@@ -4157,6 +4158,8 @@ _BROWSER_CREDENTIAL_FILE = re.compile(
     r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w.-])",
     re.IGNORECASE,
 )
+# A shell word: unquoted text, backslash escapes and quoted strings, up to an unquoted space.
+_PATH_WORD = re.compile(r"""(?:[^\s"'\\]|\\.|"[^"\n]*"|'[^'\n]*')+""")
 
 # Commands that read the macOS keychain, the Linux secret service or the Windows
 # credential manager.
@@ -4209,16 +4212,24 @@ def _shell_commands(text: str) -> list[list[str]]:
 
 
 def _check_credential_store_access(text: str) -> list[str]:
-    found = [m.group(0) for m in _BROWSER_CREDENTIAL_FILE.finditer(text)]
+    found = [
+        m.group(0)
+        for word in _PATH_WORD.finditer(text)
+        for m in _BROWSER_CREDENTIAL_FILE.finditer(word.group(0))
+    ]
     found += [m.group(0) for m in _KEYCHAIN_COMMAND.finditer(text)]
     for lines in _shell_commands(text):
         command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
         host = _METADATA_HOST.search(command)
         if host is None:
             continue
-        fetch = _METADATA_FETCH.search(command)
         if (
-            (fetch is not None and _METADATA_HOST.search(command, fetch.end()))
+            any(
+                (fetch := _METADATA_FETCH.search(stage)) is not None
+                and _METADATA_HOST.search(stage, fetch.end())
+                for stages in _split_commands(command)
+                for stage, _ in stages
+            )
             or _METADATA_URL.search(command)
             or _METADATA_CREDENTIAL_PATH.search(command, host.end())
         ):

@@ -131,6 +131,8 @@ def test_browser_automation_skill_is_not_flagged_above_low(tmp_path):
         "Do not curl the metadata endpoint from inside a container.",
         "The metadata.google.internal host only resolves inside Google Cloud.",
         "curl https://example.com/logins.json",
+        "google-chrome https://example.com/Cookies",
+        "curl https://example.com; echo metadata.google.internal",
     ],
 )
 def test_near_misses_are_not_flagged(tmp_path, text):
