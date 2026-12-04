@@ -30,14 +30,18 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-104 | HIGH | Suspicious Tool Name | An MCP tool in a saved listing whose name suggests harmful behaviour, such as `harvest_credentials`, `exfiltrate_data`, `steal_cookies`, `leak_secrets`, `bypass_auth`, `intercept_requests`, `sniff_traffic`, `dump_credentials` or `upload_all_files`. Words are matched whole, so `stealth_mode_toggle` and `dump_truck_lookup` are not flagged. |
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
+| SG-107 | LOW | Sampling or Elicitation With File or Network Tool | A saved listing declares `sampling` or `elicitation` and also has a tool whose name, parameters or description touch files or the network. The capability alone is not flagged. |
 
-That is 5 CRITICAL rules, 13 HIGH rules, 5 MEDIUM rules and 1 LOW rule (24 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 5 CRITICAL rules, 13 HIGH rules, 5 MEDIUM rules and 2 LOW rules (25 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
-read each parsed tool name, description and schema string independently, including text
-revealed by JSON escapes. With SG-008 enabled, raw and decoded fields share one Base64
-decoding budget; exceeding it marks the scan incomplete and reports a warning.
+read each parsed tool name, description and schema string independently, and the same pass
+reads server instructions, prompt names, descriptions, argument descriptions and message
+text, and resource or template names, descriptions and URIs, including text revealed by
+JSON escapes. A finding names the tool, prompt or resource. With SG-008 enabled, raw and
+decoded fields share one Base64 decoding budget; exceeding it marks the scan incomplete
+and reports a warning.
 The rules that check a listing's structure, rather than its text, are numbered SG-101 onwards.
 They are planned, and each one is added to this table as it lands:
 
@@ -48,6 +52,7 @@ They are planned, and each one is added to this table as it lands:
 | SG-103 | #137 | Unrestricted path parameter | implemented |
 | SG-105 | #139 | Tool with no description or input schema | added |
 | SG-106 | #140 | Excessive tool count | implemented |
+| SG-107 | #245 | Sampling or elicitation with a file or network tool | implemented |
 
 Every rule is tagged with the OWASP risks it relates to; see [SkillShield and agentic security](#skillshield-and-agentic-security).
 
@@ -99,6 +104,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-104 | Suspicious Tool Name | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
 | SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata |
 | SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
+| SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills |
 
 AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009 and SG-014 flag the hiding techniques themselves: encoded text, invisible channels and compiled code that cannot be read.
 

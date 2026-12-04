@@ -57,7 +57,7 @@ An agent skill is a file of instructions or code that an AI agent loads and foll
 - Snyk's ToxicSkills study scanned 3,984 skills from ClawHub and skills.sh. 534 skills (13.4%) had at least one critical issue. 1,467 skills had at least one security issue. Snyk confirmed 76 malicious payloads. [[2]](#sources)
 - The OWASP Agentic Skills Top 10 lists Malicious Skills as AST01 and Supply Chain Compromise as AST02. [[3]](#sources)
 
-skillshield checks skill files for these patterns with 24 rules. It runs locally and needs no network access.
+skillshield checks skill files for these patterns with 25 rules. It runs locally and needs no network access.
 
 ## Install
 
@@ -124,7 +124,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 
 ## What it detects
 
-24 rules, run on every file:
+25 rules, run on every file:
 
 | Rule | Severity | Name |
 |---|---|---|
@@ -152,8 +152,9 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-104 | HIGH | Suspicious Tool Name |
 | SG-105 | MEDIUM | Tool with No Description or Input Schema |
 | SG-106 | LOW | Excessive Tool Count |
+| SG-107 | LOW | Sampling or Elicitation With File or Network Tool |
 
-SG-001 to SG-018 read skill files of any kind. SG-101 to SG-106 check the structure of a saved MCP tool listing.
+SG-001 to SG-018 read skill files of any kind. SG-101 to SG-107 check the structure of a saved MCP listing. Text rules also read server instructions, prompts and resources in that listing.
 
 ## Documentation
 
