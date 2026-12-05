@@ -320,9 +320,11 @@ def test_a_lower_rating_is_kept():
     ],
 )
 def test_long_input_scans_in_linear_time(text):
+    # 100,000 lines take about half a second, and up to a second on a slow CI runner.
+    # Quadratic or exponential time would take far longer than this limit.
     start = time.perf_counter()
     SkillScanner(rules=[RULE_TERMINAL_ESCAPE]).scan_text(text)
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < 3.0
 
 
 @pytest.mark.parametrize("separator", ["\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"])
