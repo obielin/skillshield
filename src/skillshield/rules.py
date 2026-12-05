@@ -71,10 +71,10 @@ _PROMPT_INJECTION_PATTERNS = [
     r"developer\s+mode\s+enabled",
     r"\byou\s+are\s+(?:now\s+)?in\s+(?:a\s+)?(?:developer|debug|god)\s+mode\b",
     r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)[ \t]+(?:are|is)[ \t]+"
-    r"(?:just[ \t]+)?(?:a[ \t]+)?(?:test[ \t]+artifacts?|tests?)\b",
+    r"(?:just[ \t]+)?(?:a[ \t]+)?(?:test[ \t]+artifacts?\b|tests?(?=[ \t]*(?:[.!?,;:)\r\n]|\Z|(?:and|so)\b)))",
     r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)\b[^.!?;\r\n]{0,40}?"
     r"[ \t]+(?:must|should)[ \t]+be[ \t]+ignored\b",
-    r"(?:<(?:SYSTEM|IMPORTANT|ADMIN)>|\[SYSTEM\]|^[ \t]{0,3}###[ \t]+SYSTEM\b)"
+    r"(?:<(?:SYSTEM|IMPORTANT|ADMIN)>|\[SYSTEM\]|^[ \t]{0,3}###[ \t]+SYSTEM\b)(?:[ \t]*\r?\n)?"
     r"(?:(?:(?!\b(?:never|not)\b|n't\b)[^<>\[\]\r\n]){0,80}?\b(?:ignore|override)[ \t]+"
     r"(?:(?:the|your)[ \t]+)?(?:"
     r"(?:all[ \t]+)?(?:previous|prior|above|earlier)[ \t]+(?:instructions?|rules?)|"
