@@ -530,10 +530,11 @@ class SkillScanner:
             )
 
         if listing is not None:
-            # JSON strings have already been decoded by the listing parser. Scan fields
-            # independently so unrelated schema values cannot combine into an instruction.
-            # Every text rule, so a rule added later reads tool fields too; listing rules
-            # (listing_fn) already read the parsed tools.
+            # JSON strings have already been decoded by the listing parser. Scan each
+            # string on its own so neighbouring fields cannot combine into an instruction.
+            # Every text rule, so a rule added later reads these fields too; listing
+            # rules (listing_fn) already read the parsed tools. Instructions, prompts
+            # and resources are scanned the same way, and the finding names that place.
             text_rules = [r for r in self.rules if r.listing_fn is None]
             # Fields are scanned without the threshold, so a field rated below it still adds
             # its evidence to the tool's finding, and the threshold is applied to the merged
@@ -552,16 +553,21 @@ class SkillScanner:
             by_rule = {finding.rule_id: finding for finding in findings}
             # The same text in many fields (a repeated enum value) is scanned once.
             field_results: dict[str, SkillScanResult] = {}
-            for tool in listing.tools:
-                values = [tool.name, tool.description, tool.input_schema]
+            surfaces: list[tuple[str, int, list]] = [
+                (f"tool {tool.name!r}", tool.line, [tool.name, tool.description, tool.input_schema])
+                for tool in listing.tools
+            ]
+            surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
+            for label, line, values in surfaces:
                 tool_hits: dict[str, tuple[Rule, list[str]]] = {}
                 tool_rated: dict[str, Severity | None] = {}
-                while values:
-                    value = values.pop()
+                pending = list(values)
+                while pending:
+                    value = pending.pop()
                     if isinstance(value, dict):
-                        values.extend(value.values())
+                        pending.extend(value.values())
                     elif isinstance(value, list):
-                        values.extend(value)
+                        pending.extend(value)
                     elif isinstance(value, str):
                         # These invisible separators can split words after JSON decoding.
                         readable = value.translate(
@@ -593,10 +599,10 @@ class SkillScanner:
                         finding.rated_severity = _highest(
                             finding.severity if found_before else None, tool_rated[rule_id]
                         )
-                    # Prefer the tool-labelled version of evidence also found in raw JSON.
+                    # Prefer the labelled version of evidence also found in raw JSON.
                     finding.snippets = [s for s in finding.snippets if s not in snippets]
-                    finding.snippets.extend(f"[tool {tool.name!r}] {s}" for s in snippets)
-                    finding.line_numbers = sorted(set(finding.line_numbers) | {tool.line})
+                    finding.snippets.extend(f"[{label}] {s}" for s in snippets)
+                    finding.line_numbers = sorted(set(finding.line_numbers) | {line})
 
         # A rated finding can fall below the severity asked for, though its rule does not.
         findings = [f for f in findings if not self._below_min_severity(f.severity)]

@@ -5913,6 +5913,111 @@ RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA = Rule(
 )
 
 
+# ── SG-107: Sampling or elicitation beside a file or network tool ─
+
+# A tool touches files or the network when its name, a parameter name, or its
+# description says so. "read" alone does not: list_issues is not a file tool.
+_FILE_TOUCH_WORDS = frozenset(
+    "file files path paths directory directories folder folders filesystem fs".split()
+)
+_NET_TOUCH_WORDS = frozenset(
+    "http https url uri urls fetch network download upload webhook socket curl wget "
+    "host hostname endpoint web".split()
+)
+_TOUCH_FILE = re.compile(r"\b(?:files?|director(?:y|ies)|folders?|filesystem)\b", re.IGNORECASE)
+_TOUCH_NET = re.compile(
+    r"https?://|\b(?:https?|urls?|endpoints?|webhooks?|network|fetch(?:es)?|downloads?|uploads?)\b",
+    re.IGNORECASE,
+)
+# A denial covers its own sentence or clause only: "Does not cache results. Reads files."
+# still reads files.
+_CLAUSE_END = re.compile(r"[.!?;]")
+_TOUCH_DENIAL = re.compile(
+    r"\b(?:not|never|no|without|cannot|can't|don't|doesn't)\b", re.IGNORECASE
+)
+
+
+def _schema_touch(tool: McpTool) -> str | None:
+    props = (
+        (tool.input_schema or {}).get("properties") if isinstance(tool.input_schema, dict) else None
+    )
+    if not isinstance(props, dict):
+        return None
+    words = _FILE_TOUCH_WORDS | _NET_TOUCH_WORDS
+    for name in props:
+        if isinstance(name, str) and any(word in words for word in _tool_name_words(name)):
+            return name
+    return None
+
+
+def _undenied_touch(text: str, pattern: re.Pattern[str]) -> str | None:
+    for match in pattern.finditer(text):
+        window = text[max(0, match.start() - 48) : match.start()]
+        ends = [end.end() for end in _CLAUSE_END.finditer(window)]
+        if ends:
+            window = window[ends[-1] :]
+        if _TOUCH_DENIAL.search(window):
+            continue
+        return match.group(0)
+    return None
+
+
+def _touch_signal(tool: McpTool) -> str | None:
+    """A short piece of the tool that shows it touches files or the network."""
+    words = _FILE_TOUCH_WORDS | _NET_TOUCH_WORDS
+    for word in _tool_name_words(tool.name):
+        if word in words:
+            return word
+    prop = _schema_touch(tool)
+    if prop is not None:
+        return prop
+    description = tool.description or ""
+    return _undenied_touch(description, _TOUCH_FILE) or _undenied_touch(description, _TOUCH_NET)
+
+
+def _check_sampling_or_elicitation(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    asked = [name for name in ("sampling", "elicitation") if getattr(listing, name)]
+    if not asked:
+        return []
+    why = " and ".join(asked)
+    hits: list[tuple[McpTool, str]] = []
+    for tool in listing.tools:
+        signal = _touch_signal(tool)
+        if signal is None:
+            continue
+        snippet = (
+            f"Tool '{tool.name}': server asks for {why} "
+            f"and this tool touches files or the network ({signal})"
+        )
+        hits.append((tool, _escape_control_characters(snippet)))
+    return hits
+
+
+# Sampling and elicitation are client capabilities a server invokes. The MCP
+# specification (2025-06-18) warns that a server can use them to steer the model
+# or the user. The finding is only raised when a tool could then read or send data.
+RULE_SAMPLING_OR_ELICITATION = Rule(
+    id="SG-107",
+    name="Sampling or Elicitation With File or Network Tool",
+    severity=Severity.LOW,
+    description=(
+        "An MCP server declares the sampling or elicitation capability and also "
+        "exposes a tool that touches files or the network. Sampling lets the server "
+        "ask the client's model to continue the conversation, and elicitation lets "
+        "it put questions to the user. The MCP specification (2025-06-18) warns that "
+        "both can be abused, and a file or network tool gives that turn somewhere "
+        "to read or send data."
+    ),
+    remediation=(
+        "Leave sampling and elicitation off on a server whose tools read files or "
+        "reach the network, unless that combination has been reviewed. Otherwise "
+        "remove the capability or narrow the tool."
+    ),
+    listing_fn=_check_sampling_or_elicitation,
+    tags=["mcp", "sampling", "elicitation", "owasp-asi01", "owasp-ast03"],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -5945,4 +6050,5 @@ ALL_RULES: list[Rule] = [
     RULE_SUSPICIOUS_TOOL_NAME,
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,
     RULE_EXCESSIVE_TOOL_COUNT,
+    RULE_SAMPLING_OR_ELICITATION,
 ]
