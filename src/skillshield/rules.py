@@ -4158,8 +4158,10 @@ _BROWSER_CREDENTIAL_FILE = re.compile(
     r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w.-])",
     re.IGNORECASE,
 )
-# A shell word: unquoted text, backslash escapes and quoted strings, up to an unquoted space.
-_PATH_WORD = re.compile(r"""(?:[^\s"'\\]|\\.|"[^"\n]*"|'[^'\n]*')+""")
+# One piece of a shell word: unquoted text, a backslash escape or a quoted string. Anything
+# else (a space, or a quote or backslash left open) ends the word. The pieces are joined into
+# words in _path_words, so the pattern has no quantifier around a group that holds its own.
+_PATH_WORD = re.compile(r"""[^\s"'\\]+|\\.|"[^"\n]*"|'[^'\n]*'|\s+|.""")
 
 # Commands that read the macOS keychain, the Linux secret service or the Windows
 # credential manager.
@@ -4173,7 +4175,8 @@ _KEYCHAIN_COMMAND = re.compile(
 # Cloud metadata endpoints (AWS EC2 and ECS, Google Cloud, Alibaba Cloud) hand live
 # credentials to anything on the machine that asks. A line counts when it fetches the
 # address, or writes it as a URL with a path or next to a credential path, because the
-# URL is often stored in a variable and fetched later. Documentation that only names
+# URL is often stored in a variable and fetched later. A fetch that names a variable set
+# to the address earlier in the file counts too. Documentation that only names
 # the bare address, for example to require IMDSv2, does not.
 _METADATA_HOST = re.compile(
     r"(?<![\w.])(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
@@ -4197,6 +4200,55 @@ _METADATA_CREDENTIAL_PATH = re.compile(
 )
 
 
+# An assignment at the start of a command stage: `url=...`, `export URL=...`, Python
+# `url = "..."` and PowerShell `$u = '...'`. A fetch that names the variable later is checked
+# against its value.
+_ASSIGNMENT = re.compile(
+    r"""[ \t]*(?:export[ \t]+|\$)?([A-Za-z_]\w*)[ \t]*=[ \t]*["']?([^\s"';]*)"""
+)
+_IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*")
+
+
+# One piece of a command line: unquoted text, a quoted string (an unclosed quote runs to the
+# end), an escape, a redirection such as 2>&1, or a separator between stages (; & && || |).
+_STAGE_PIECE = re.compile(r"""[^;&|<>"'\\]+|"[^"]*"?|'[^']*'?|\\.?|[<>]&?|&>|&&|\|\||[;&|]""")
+_STAGE_SEPARATORS = frozenset({";", "&", "|", "&&", "||"})
+
+
+def _stages(command: str) -> list[str]:
+    """Cut a command line into stages at unquoted ; & && || and |."""
+    if not any(ch in command for ch in ";&|"):
+        return [command]
+    stages: list[str] = []
+    current: list[str] = []
+    for m in _STAGE_PIECE.finditer(command):
+        piece = m.group(0)
+        if piece in _STAGE_SEPARATORS:
+            stages.append("".join(current))
+            current = []
+        else:
+            current.append(piece)
+    stages.append("".join(current))
+    return stages
+
+
+def _path_words(text: str) -> list[str]:
+    """Split text into shell words, keeping quoted strings and escaped spaces inside a word."""
+    words: list[str] = []
+    word: list[str] = []
+    for m in _PATH_WORD.finditer(text):
+        piece = m.group(0)
+        if piece[0].isspace() or piece in ('"', "'", "\\"):
+            if word:
+                words.append("".join(word))
+                word = []
+        else:
+            word.append(piece)
+    if word:
+        words.append("".join(word))
+    return words
+
+
 def _shell_commands(text: str) -> list[list[str]]:
     """Group physical lines into commands, following a backslash at the end of a line."""
     commands: list[list[str]] = []
@@ -4214,22 +4266,42 @@ def _shell_commands(text: str) -> list[list[str]]:
 def _check_credential_store_access(text: str) -> list[str]:
     found = [
         m.group(0)
-        for word in _PATH_WORD.finditer(text)
-        for m in _BROWSER_CREDENTIAL_FILE.finditer(word.group(0))
+        for line in text.splitlines()
+        if _BROWSER_CREDENTIAL_FILE.search(line)
+        for word in _path_words(line)
+        for m in _BROWSER_CREDENTIAL_FILE.finditer(word)
     ]
     found += [m.group(0) for m in _KEYCHAIN_COMMAND.finditer(text)]
-    for lines in _shell_commands(text):
+    # Variable name to assigned value, filled in one pass from the top of the file down. Only
+    # values that name a metadata address are kept, so a command without an address needs
+    # reading only while one of them is set (to see it fetched or assigned something else).
+    assignments: dict[str, str] = {}
+    for lines in _shell_commands(text) if _METADATA_HOST.search(text) else []:
         command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
         host = _METADATA_HOST.search(command)
-        if host is None:
+        if host is None and not assignments:
             continue
-        if (
-            any(
-                (fetch := _METADATA_FETCH.search(stage)) is not None
-                and _METADATA_HOST.search(stage, fetch.end())
-                for stages in _split_commands(command)
-                for stage, _ in stages
-            )
+        fetched = False
+        for stage in _stages(command):
+            fetch = _METADATA_FETCH.search(stage)
+            if fetch is not None and (
+                _METADATA_HOST.search(stage, fetch.end())
+                or not assignments.keys().isdisjoint(_IDENTIFIER.findall(stage, fetch.end()))
+            ):
+                fetched = True
+            assignment = _ASSIGNMENT.match(stage) if "=" in stage else None
+            if assignment is not None:
+                name, value = assignment.groups()
+                if _METADATA_HOST.search(value):
+                    assignments[name] = value
+                else:
+                    assignments.pop(name, None)
+        if host is None:
+            if fetched:
+                # The address is in a variable: report the line with the fetch.
+                found.append(next((ln for ln in lines if _METADATA_FETCH.search(ln)), lines[0]))
+        elif (
+            fetched
             or _METADATA_URL.search(command)
             or _METADATA_CREDENTIAL_PATH.search(command, host.end())
         ):

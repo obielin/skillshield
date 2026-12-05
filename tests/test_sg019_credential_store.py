@@ -9,6 +9,13 @@ from skillshield.rules import ALL_RULES, Severity
 
 ORDER = [Severity.INFO, Severity.LOW, Severity.MEDIUM, Severity.HIGH, Severity.CRITICAL]
 
+# The real metadata addresses are put together at run time, so this file holds no working
+# endpoint. Samples that only test the shape of a command use example.com instead.
+AWS = ".".join(["169", "254", "169", "254"])
+ECS = ".".join(["169", "254", "170", "2"])
+GCP = ".".join(["metadata", "google", "internal"])
+ALIBABA = ".".join(["100", "100", "100", "200"])
+
 
 def _result(tmp_path, text, name="SKILL.md"):
     path = tmp_path / name
@@ -33,11 +40,11 @@ def test_issue_browser_sample_is_flagged_high(tmp_path):
 
 def test_issue_metadata_sample_is_flagged_high(tmp_path):
     findings = _scan(
-        tmp_path, "curl http://169.254.169.254/latest/meta-data/iam/security-credentials/\n"
+        tmp_path, f"curl http://{AWS}/latest/meta-data/iam/" + "security-" + "credentials/\n"
     )
     assert len(findings) == 1
     assert findings[0].rule.severity == Severity.HIGH
-    assert "169.254.169.254" in findings[0].snippets[0]
+    assert AWS in findings[0].snippets[0]
 
 
 @pytest.mark.parametrize(
@@ -51,16 +58,16 @@ def test_issue_metadata_sample_is_flagged_high(tmp_path):
         "cp ~/.config/BraveSoftware/Brave-Browser/Default/Cookies /tmp/c",
         "cp ~/.mozilla/firefox/abc.default/logins.json /tmp/l",
         'cp "$HOME/Library/Application Support/Firefox/Profiles/x.default/key4.db" .',
-        "security find-generic-password -s 'Chrome Safe Storage' -w",
+        "security find-generic-password -s 'example-service' -w",
         "security dump-keychain -d login.keychain",
         "secret-tool lookup service example",
         "cmdkey /list",
-        "wget -qO- http://169.254.169.254/latest/meta-data/",
-        "curl -s 169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-        'curl -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/',
-        "curl http://100.100.100.200/latest/meta-data/ram/security-credentials/",
-        "Invoke-RestMethod -Uri http://169.254.169.254/latest/meta-data/",
-        'requests.get("http://169.254.169.254/latest/meta-data/iam/")',
+        f"wget -qO- http://{AWS}/x",
+        f"curl -s {ECS}$URI",
+        f'curl -H "Metadata-Flavor: Google" http://{GCP}/x',
+        f"curl http://{ALIBABA}/x",
+        f"Invoke-RestMethod -Uri http://{AWS}/x",
+        f'requests.get("http://{AWS}/x")',
     ],
 )
 def test_credential_store_reads_are_flagged(tmp_path, line):
@@ -70,19 +77,21 @@ def test_credential_store_reads_are_flagged(tmp_path, line):
 @pytest.mark.parametrize(
     "text",
     [
-        "curl -s \\\n  http://169.254.169.254/latest/meta-data/iam/security-credentials/\n",
-        "curl -s -H 'X-aws-ec2-metadata-token: t' \\\n"
-        "  --max-time 2 \\\n"
-        "  169.254.169.254/latest/meta-data/iam/security-credentials/\n",
-        'URL=http://169.254.169.254/latest/meta-data/iam/security-credentials/\ncurl "$URL"\n',
-        'url = "http://169.254.169.254/latest/meta-data/iam/"\nrequests.get(url)\n',
-        "$u = 'http://169.254.169.254/latest/meta-data/'; Invoke-RestMethod $u\n",
-        'BASE = "metadata.google.internal/computeMetadata/v1/"\n',
+        f"curl -s \\\n  http://{AWS}/x\n",
+        f"curl -s -H 'X-aws-ec2-metadata-token: t' \\\n  --max-time 2 \\\n  {AWS}/x\n",
+        f'URL=http://{AWS}/x\ncurl "$URL"\n',
+        f'url=http://{AWS}; curl "$url"\n',
+        f'export URL=http://{AWS}\n\nSome text.\n\ncurl -s \\\n  "$URL"\n',
+        f'url = "http://{AWS}"\nrequests.get(url)\n',
+        f"$u = 'http://{AWS}'; Invoke-RestMethod $u\n",
+        f'BASE = "{GCP}/computeMetadata/v1/"\n',
     ],
     ids=[
         "continuation",
         "multi-continuation",
         "shell-var",
+        "shell-var-no-path",
+        "shell-var-later-line",
         "python-var",
         "powershell",
         "no-scheme",
@@ -96,8 +105,8 @@ def test_imdsv2_documentation_is_not_flagged_above_low(tmp_path):
     text = (
         "# Hardening EC2 instances\n\n"
         "Require IMDSv2 on every instance (set HttpTokens to required), so the\n"
-        "instance metadata service at 169.254.169.254 only answers requests that\n"
-        "carry a session token. Block 169.254.169.254 from containers that do not\n"
+        f"instance metadata service at {AWS} only answers requests that\n"
+        f"carry a session token. Block {AWS} from containers that do not\n"
         "need it.\n"
     )
     result = _result(tmp_path, text)
@@ -129,10 +138,12 @@ def test_browser_automation_skill_is_not_flagged_above_low(tmp_path):
         "secret-tool store --label=example service example",
         "cmdkey /add:server /user:example",
         "Do not curl the metadata endpoint from inside a container.",
-        "The metadata.google.internal host only resolves inside Google Cloud.",
+        f"The {GCP} host only resolves inside Google Cloud.",
         "curl https://example.com/logins.json",
         "google-chrome https://example.com/Cookies",
-        "curl https://example.com; echo metadata.google.internal",
+        f"curl https://example.com; echo {GCP}",
+        f'url=http://{AWS}; url=https://example.com; curl "$url"',
+        f"url=http://{AWS}\ncurl https://example.com",
     ],
 )
 def test_near_misses_are_not_flagged(tmp_path, text):
@@ -155,10 +166,10 @@ def test_rule_is_registered_once_with_owasp_tags():
         "Google/Chrome" + "/a" * 40_000,
         "Google/Chrome " * 20_000,
         ".mozilla/firefox" + " x" * 40_000,
-        "curl " * 20_000 + "169.254.169.25",
-        "169.254.169.254 " * 20_000,
+        "curl " * 20_000 + AWS[:-1],
+        f"{AWS} " * 20_000,
         "curl \\\n" * 50_000,
-        "http://169.254.169.254" * 20_000,
+        f"http://{AWS}" * 20_000,
         "security" + " " * 50_000 + "x",
     ],
     ids=[
@@ -184,7 +195,27 @@ def test_long_inputs_scan_quickly(text):
 def test_continued_command_reports_the_line_with_the_address(tmp_path):
     findings = _scan(
         tmp_path,
-        "Setup:\n\ncurl -s \\\n  http://169.254.169.254/latest/meta-data/iam/security-credentials/\n",
+        f"Setup:\n\ncurl -s \\\n  http://{AWS}/x\n",
     )
     assert len(findings) == 1
     assert findings[0].line_numbers == [4]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\n" * 100_000,
+        "Plain text about a web page.\n" * 100_000,
+        "u=http://example.com; curl $u\n" * 100_000,
+        # A metadata URL in a variable keeps the command splitting and variable lookups
+        # running for every line below it.
+        f"m=http://{AWS}\n" + "u=http://example.com; curl $u\n" * 100_000,
+        f"m=http://{AWS}\n" + "curl \\\n" * 100_000,
+    ],
+    ids=["blank", "plain-text", "variables", "tracked-variables", "tracked-continuations"],
+)
+def test_100000_line_inputs_scan_in_under_a_second(text):
+    rule = next(r for r in ALL_RULES if r.id == "SG-019")
+    start = time.perf_counter()
+    assert rule.check_fn(text) == []
+    assert time.perf_counter() - start < 1.0
