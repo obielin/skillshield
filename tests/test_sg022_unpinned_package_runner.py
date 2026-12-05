@@ -178,3 +178,76 @@ def test_matching_stays_linear_on_long_input(text):
     start = time.perf_counter()
     SkillScanner(rules=[RULE_UNPINNED_PACKAGE_RUNNER]).scan_text(text)
     assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "npx -y https://example.org/tool.tgz",
+        "uvx --refresh-package example-tool example-tool@2.0.1",
+        "uvx --refresh-package=example-tool example-tool@2.0.1",
+        "uvx --with-requirements requirements.txt --from 'example-tool==2.0.1' example-tool",
+        "uvx \\\n  example-tool==2.0.1",
+    ],
+)
+def test_plain_urls_value_options_and_continued_pins_are_not_flagged(tmp_path, line):
+    assert _scan(tmp_path, _in_code_block(line)) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/usr/local/bin/npx -y example-server",
+        "~/.local/bin/uvx example-tool",
+        "npx.cmd -y example-server",
+    ],
+)
+def test_a_runner_named_by_its_path_is_flagged(tmp_path, line):
+    assert _severities(_scan(tmp_path, _in_code_block(line))) == [Severity.MEDIUM]
+
+
+def test_a_continued_command_is_read_as_one(tmp_path):
+    findings = _scan(tmp_path, _in_code_block("npx \\\n  -y example-server"))
+    assert findings[0].snippets == ["npx \\\n  -y example-server"]
+    assert findings[0].line_numbers == [6]
+
+
+def test_a_config_runner_named_by_its_path_is_flagged(tmp_path):
+    config = {"mcpServers": {"mail": {"command": "/usr/bin/npx", "args": ["-y", "example-server"]}}}
+    findings = _scan(tmp_path, json.dumps(config), name="mcp.json")
+    assert findings[0].snippets == ['"args": ["-y", "example-server"]']
+
+
+def test_a_snippet_comes_from_its_own_server(tmp_path):
+    text = (
+        "{\n"
+        '  "notes": {"args": ["example-server"]},\n'
+        '  "mcpServers": {\n'
+        '    "mail": {"command": "npx", "args": ["-y", "example-server"]}\n'
+        "  }\n"
+        "}\n"
+    )
+    findings = _scan(tmp_path, text, name="mcp.json")
+    assert findings[0].snippets == ['"args": ["-y", "example-server"]']
+    assert findings[0].line_numbers == [4]
+
+
+def test_an_escaped_package_name_points_at_its_line(tmp_path):
+    text = '{\n  "command": "npx",\n  "args": [\n    "-y",\n    "\\u0066oo"\n  ]\n}\n'
+    findings = _scan(tmp_path, text, name="mcp.json")
+    assert findings[0].snippets == ['"\\u0066oo"']
+    assert findings[0].line_numbers == [5]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "npx\n" + '"args": [' * 100_000,
+        "\n" * 100_000 + "npx -y example-server",
+        "npx \\\n" * 50_000 + "-y example-server",
+    ],
+)
+def test_unclosed_arrays_blank_lines_and_long_continuations_stay_linear(text):
+    start = time.perf_counter()
+    SkillScanner(rules=[RULE_UNPINNED_PACKAGE_RUNNER]).scan_text(text)
+    assert time.perf_counter() - start < 2.0

@@ -3650,40 +3650,69 @@ _PACKAGE_RUNNERS: list[tuple[tuple[str, ...], str, frozenset[str], bool]] = [
     (("pipx", "run"), "python", frozenset({"--spec"}), False),
 ]
 # Runner options that take the next word as their value, so that word is not the package.
-_RUNNER_VALUE_OPTIONS = frozenset(
-    {
-        "-c",
-        "--call",
-        "--with",
-        "--with-editable",
-        "--with-requirements",
-        "-p",
-        "--python",
-        "--index",
-        "--index-url",
-        "--extra-index-url",
-        "--default-index",
-        "--pip-args",
-        "--prefix",
-        "--cache",
-        "--registry",
-        "--userconfig",
-        "--node-options",
-        "--shell",
-        "--loglevel",
-        "--constraints",
-        "--overrides",
-        "--env-file",
-        "--directory",
-        "--project",
-        "--cache-dir",
-        "--config-file",
-        "--color",
-        "--workspace",
-        "-w",
-    }
-)
-_RUNNER_WORD = re.compile(r"(?<![\w.@/-])(?:npx|bunx|uvx|pnpm|pipx|uv|bun)(?![\w.-])")
+_RUNNER_VALUE_OPTIONS = {
+    "npm": frozenset(
+        {
+            "-c",
+            "--call",
+            "--prefix",
+            "--cache",
+            "--registry",
+            "--userconfig",
+            "--node-options",
+            "--shell",
+            "--loglevel",
+            "--workspace",
+            "-w",
+            "--allow-build",
+        }
+    ),
+    "python": frozenset(
+        {
+            "--with",
+            "--with-editable",
+            "--with-requirements",
+            "-p",
+            "--python",
+            "--python-preference",
+            "--index",
+            "--index-url",
+            "--extra-index-url",
+            "--default-index",
+            "--index-strategy",
+            "--find-links",
+            "-f",
+            "--pip-args",
+            "--constraints",
+            "-c",
+            "--overrides",
+            "--build-constraints",
+            "-b",
+            "--refresh-package",
+            "--reinstall-package",
+            "--upgrade-package",
+            "-P",
+            "--no-build-package",
+            "--no-binary-package",
+            "--resolution",
+            "--prerelease",
+            "--fork-strategy",
+            "--exclude-newer",
+            "--link-mode",
+            "--keyring-provider",
+            "--allow-insecure-host",
+            "--config-setting",
+            "-C",
+            "--env-file",
+            "--directory",
+            "--project",
+            "--cache-dir",
+            "--config-file",
+            "--color",
+        }
+    ),
+}
+_RUNNER_WORD = re.compile(r"(?<![\w.@-])(?:npx|bunx|uvx|pnpm|pipx|uv|bun)(?![\w-])")
 _SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # The stage reader keeps quotes in a word; a package name never contains one.
 _QUOTES = str.maketrans("", "", "'\"")
@@ -3708,14 +3737,26 @@ def _runner_package_is_pinned(spec: str, ecosystem: str) -> bool:
     """
     if spec.startswith((".", "/", "~", "file:")):
         return True
-    if _GIT_SOURCE.search(spec) or (ecosystem == "npm" and "/" in spec and spec[0] != "@"):
+    if _GIT_SOURCE.search(spec):
         return _GIT_COMMIT.search(spec) is not None
     if "://" in spec:
         return True
+    if ecosystem == "npm" and "/" in spec and spec[0] != "@":
+        # npm reads owner/repo as a GitHub repository.
+        return _GIT_COMMIT.search(spec) is not None
     if ecosystem == "python":
         return _PYTHON_PINNED.fullmatch(spec) is not None
     _, at, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
     return bool(at) and _NPM_EXACT_VERSION.fullmatch(version) is not None
+
+
+def _command_name(word: str) -> str:
+    """A command word without its directory or a Windows `.cmd` / `.exe` ending."""
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ending in (".cmd", ".exe"):
+        if name.endswith(ending):
+            return name[: -len(ending)]
+    return name
 
 
 def _unpinned_runner_packages(words: list[str]) -> list[str]:
@@ -3724,8 +3765,11 @@ def _unpinned_runner_packages(words: list[str]) -> list[str]:
     i = _command_index(words)
     while i < len(words) and (words[i] == "env" or _SHELL_ASSIGNMENT.match(words[i])):
         i += 1
+    if i >= len(words):
+        return []
+    named = (_command_name(words[i]),) + tuple(word.lower() for word in words[i + 1 : i + 3])
     for start, ecosystem, package_options, needs_yes in _PACKAGE_RUNNERS:
-        if tuple(word.lower() for word in words[i : i + len(start)]) != start:
+        if named[: len(start)] != start:
             continue
         packages: list[str] = []
         positional = None
@@ -3748,7 +3792,7 @@ def _unpinned_runner_packages(words: list[str]) -> list[str]:
                 elif j + 1 < len(words):
                     packages.append(words[j + 1])
                     j += 1
-            elif name in _RUNNER_VALUE_OPTIONS and not eq:
+            elif name in _RUNNER_VALUE_OPTIONS[ecosystem] and not eq:
                 j += 1
             j += 1
         if needs_yes and not said_yes:
@@ -3760,9 +3804,21 @@ def _unpinned_runner_packages(words: list[str]) -> list[str]:
 
 
 def _shell_runner_matches(text: str) -> list[str]:
-    """Runner commands in shell lines, code blocks and inline code, as written."""
+    """Runner commands in shell lines, code blocks and inline code, as written.
+
+    Lines that end in a backslash continue on the next one and are read as one command. Its
+    snippet is then the command as written across its lines, which is found where it starts.
+    """
     matches: list[str] = []
-    for line in text.splitlines():
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        first = i
+        while lines[i].endswith("\\") and i + 1 < len(lines):
+            i += 1
+        written_lines = "\n".join(lines[first : i + 1])
+        i += 1
+        line = _LINE_CONTINUATION.sub(" ", written_lines)
         if not _RUNNER_WORD.search(line):
             continue
         candidates = [line[_COMMAND_PREFIX.match(line).end() :]]
@@ -3772,7 +3828,9 @@ def _shell_runner_matches(text: str) -> list[str]:
                 for written, _ in command:
                     words, _ = _read_stage(written)
                     if _unpinned_runner_packages(words):
-                        snippet = written.strip()
+                        snippet = (
+                            written.strip() if line == written_lines else written_lines.strip()
+                        )
                         matches.append(snippet if len(snippet) <= 80 else snippet[:80] + "...")
     return matches
 
@@ -3797,22 +3855,36 @@ def _json_blocks(text: str) -> list[str]:
     return blocks
 
 
-_ONE_LINE_ARGS = re.compile(r'"args"[ \t]*:[ \t]*\[[^\]\n]*\]')
+# A one-line `args` array. It cannot run past another `[`, so text full of unclosed arrays is
+# read in one pass.
+_ONE_LINE_ARGS = re.compile(r'"args"[ \t]*:[ \t]*(\[[^\[\]\n]*\])')
 _JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 
 
 def _json_runner_matches(text: str) -> list[str]:
     """Servers in a JSON MCP config whose `command` and `args` run an unpinned package.
 
-    The snippet is the `args` array as written when it is on one line, so the finding points
-    at it, and otherwise the package name, or the `command` that holds it, as written.
+    The snippet is the server's own `args` array as written when it is on one line, so the
+    finding points at it, and otherwise the package name, or the `command` that holds it, as
+    written in the file, escapes and all.
     """
     matches: list[str] = []
-    # Each quoted string, to the first one-line `args` array it appears in, read in one pass.
-    one_line_args: dict[str, str] = {}
+    # One-line `args` arrays by their decoded values, and every string by its decoded value,
+    # each read in one pass. A server's snippet is the array that holds exactly its arguments.
+    one_line_args: dict[tuple[str, ...], str] = {}
     for written in _ONE_LINE_ARGS.finditer(text):
-        for quoted in _JSON_STRING.findall(written.group(0)):
-            one_line_args.setdefault(quoted, written.group(0))
+        try:
+            values = json.loads(written.group(1))
+        except ValueError:
+            continue
+        if all(isinstance(value, str) for value in values):
+            one_line_args.setdefault(tuple(values), written.group(0))
+    as_written: dict[str, str] = {}
+    for literal in _JSON_STRING.findall(text):
+        try:
+            as_written.setdefault(json.loads(literal), literal)
+        except ValueError:
+            continue
     for block in _json_blocks(text):
         try:
             nodes = [json.loads(block)]
@@ -3829,12 +3901,15 @@ def _json_runner_matches(text: str) -> list[str]:
             command, args = node.get("command"), node.get("args", [])
             if not isinstance(command, str) or not isinstance(args, list):
                 continue
-            words = command.split() + [arg for arg in args if isinstance(arg, str)]
+            strings = tuple(arg for arg in args if isinstance(arg, str))
+            words = command.split() + list(strings)
             for spec in _unpinned_runner_packages(words):
-                quoted = json.dumps(spec)
-                if quoted not in one_line_args and spec in command:
-                    quoted = json.dumps(command)
-                matches.append(one_line_args.get(quoted, quoted))
+                if strings in one_line_args:
+                    matches.append(one_line_args[strings])
+                elif spec not in strings:
+                    matches.append(as_written.get(command, json.dumps(command)))
+                else:
+                    matches.append(as_written.get(spec, json.dumps(spec)))
     return matches
 
 
