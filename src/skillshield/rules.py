@@ -4551,14 +4551,15 @@ _SPACED_PATH_PART = re.compile(
 )
 
 
-def _referenced_names(stage: str, start: int) -> set[str]:
-    """The variable names a fetch refers to after position start."""
-    return {
-        name
-        for match in _VARIABLE_REFERENCE.finditer(stage[start:])
-        for name in match.groups()
-        if name
+def _refers_to(rest: str, names: dict[str, str]) -> bool:
+    """Whether the text after a fetch refers to one of these variables."""
+    present = [name for name in names if name in rest]
+    if not present:
+        return False  # the cheap check: most fetches name none of them
+    referenced = {
+        name for match in _VARIABLE_REFERENCE.finditer(rest) for name in match.groups() if name
     }
+    return not referenced.isdisjoint(present)
 
 
 # One piece of a command line: unquoted text, a quoted string (an unclosed quote runs to the
@@ -4638,7 +4639,7 @@ def _check_credential_store_access(text: str) -> list[str]:
             fetch = _METADATA_FETCH.search(stage)
             if fetch is not None and (
                 _METADATA_HOST.search(stage, fetch.end())
-                or not assignments.keys().isdisjoint(_referenced_names(stage, fetch.end()))
+                or _refers_to(stage[fetch.end() :], assignments)
             ):
                 fetched = True
             assignment = _ASSIGNMENT.match(stage) if "=" in stage else None
