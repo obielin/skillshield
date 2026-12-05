@@ -4962,7 +4962,13 @@ _OPEN_CALL_BEFORE = re.compile(r"\bopen\(")
 _WRITE_CALL_BEFORE = re.compile(
     r"\.?(?:appendFile|writeFile)(?:Sync)?\(|\.createWriteStream\(", re.IGNORECASE
 )
-_POWERSHELL_WRITE_BEFORE = re.compile(r"\b(?:Add-Content|Set-Content|Out-File)\b", re.IGNORECASE)
+# A PowerShell write names its file first, or after -Path: Set-Content log.txt '... $PROFILE'
+# writes log.txt.
+_POWERSHELL_WRITE_BEFORE = re.compile(
+    r"\b(?:Add-Content|Set-Content|Out-File)\b(?:[ \t]+-(?:Append|Force|NoNewline|NoClobber))*"
+    r"[ \t]+(?:-(?:Path|FilePath|LiteralPath)[ \t]+)?['\"]?$",
+    re.IGNORECASE,
+)
 # A write mode for open(), and a write method called on a Path that is already written out.
 _OPEN_WRITE_MODE = re.compile(r"['\"]([rwaxbt+]{1,5})['\"]")
 _OS_OPEN_WRITE = re.compile(r"\bO_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC)\b")
@@ -5045,17 +5051,32 @@ def _call_arguments(after: str, depth: int) -> str:
     return after
 
 
+def _inside_quotes(text: str) -> bool:
+    """Whether the end of this text is inside a quoted string."""
+    quote = ""
+    for char in text:
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+    return bool(quote)
+
+
 def _writes_at(before: str, after: str, path: str) -> bool:
     """Whether the text either side of a file name, in its own command, writes to that file."""
     # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
     for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
         head = before[: brk.start()]
-        if head.count("'") % 2 == 0 and head.count('"') % 2 == 0:
+        if not _inside_quotes(head):
             before = before[brk.end() :]
             break
     if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
         return False
     redirect = _REDIRECT_BEFORE.search(before)
+    # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
+    if redirect and _inside_quotes(before[: redirect.start()]):
+        redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.
     if redirect and (
