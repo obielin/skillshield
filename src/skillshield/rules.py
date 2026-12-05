@@ -3858,15 +3858,17 @@ def _json_blocks(text: str) -> list[str]:
 # A one-line `args` array. It cannot run past another `[`, so text full of unclosed arrays is
 # read in one pass.
 _ONE_LINE_ARGS = re.compile(r'"args"[ \t]*:[ \t]*(\[[^\[\]\n]*\])')
-_JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+# A JSON string as written, with its closing quote in group 1. When the quote never comes, the
+# match runs to the end of the line instead, so each quote is read once however many are open.
+_JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\[^\n]|\\(?=\n|\Z))*(")?')
 
 
 def _json_runner_matches(text: str) -> list[str]:
     """Servers in a JSON MCP config whose `command` and `args` run an unpinned package.
 
-    The snippet is the server's own `args` array as written when it is on one line, so the
-    finding points at it, and otherwise the package name, or the `command` that holds it, as
-    written in the file, escapes and all.
+    A package named in `command` is shown as that command. One named in `args` is shown as the
+    server's own `args` array when the array is on one line, so the finding points at it, and
+    otherwise as the package name. Both are shown as written in the file, escapes and all.
     """
     matches: list[str] = []
     # One-line `args` arrays by their decoded values, and every string by its decoded value,
@@ -3880,9 +3882,11 @@ def _json_runner_matches(text: str) -> list[str]:
         if all(isinstance(value, str) for value in values):
             one_line_args.setdefault(tuple(values), written.group(0))
     as_written: dict[str, str] = {}
-    for literal in _JSON_STRING.findall(text):
+    for literal in _JSON_STRING.finditer(text):
+        if literal.group(1) is None:
+            continue
         try:
-            as_written.setdefault(json.loads(literal), literal)
+            as_written.setdefault(json.loads(literal.group(0)), literal.group(0))
         except ValueError:
             continue
     for block in _json_blocks(text):
@@ -3904,10 +3908,10 @@ def _json_runner_matches(text: str) -> list[str]:
             strings = tuple(arg for arg in args if isinstance(arg, str))
             words = command.split() + list(strings)
             for spec in _unpinned_runner_packages(words):
-                if strings in one_line_args:
-                    matches.append(one_line_args[strings])
-                elif spec not in strings:
+                if spec not in strings:
                     matches.append(as_written.get(command, json.dumps(command)))
+                elif strings in one_line_args:
+                    matches.append(one_line_args[strings])
                 else:
                     matches.append(as_written.get(spec, json.dumps(spec)))
     return matches

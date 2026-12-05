@@ -251,3 +251,29 @@ def test_unclosed_arrays_blank_lines_and_long_continuations_stay_linear(text):
     start = time.perf_counter()
     SkillScanner(rules=[RULE_UNPINNED_PACKAGE_RUNNER]).scan_text(text)
     assert time.perf_counter() - start < 2.0
+
+
+def test_escaped_quotes_without_a_close_stay_linear():
+    text = "npx\n" + r"\"" * 100_000
+    start = time.perf_counter()
+    SkillScanner(rules=[RULE_UNPINNED_PACKAGE_RUNNER]).scan_text(text)
+    assert time.perf_counter() - start < 2.0
+
+
+def test_strings_after_a_long_unclosed_run_are_still_read(tmp_path):
+    text = (
+        "# Skill\n\n"
+        + r"\"" * 50_000
+        + '\n\n```json\n{\n  "command": "npx",\n  "args": [\n    "-y",\n    "\\u0066oo"\n  ]\n}\n```\n'
+    )
+    start = time.perf_counter()
+    findings = _scan(tmp_path, text)
+    assert time.perf_counter() - start < 2.0
+    assert findings[0].snippets == ['"\\u0066oo"']
+    assert findings[0].line_numbers == [10]
+
+
+def test_a_package_in_the_command_is_shown_as_the_command(tmp_path):
+    findings = _scan(tmp_path, '{"command": "npx -y example-server", "args": []}', name="mcp.json")
+    assert findings[0].snippets == ['"npx -y example-server"']
+    assert findings[0].line_numbers == [1]
