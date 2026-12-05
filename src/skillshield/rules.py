@@ -4142,6 +4142,177 @@ RULE_LIBRARY_PRELOAD = Rule(
 )
 
 
+# ── SG-023: Write to Shell Startup File ───────────────────────
+# ── SG-024: Write to SSH Authorized Keys ──────────────────────
+
+# A shell runs its startup files in every new shell and on every remote login, so a line
+# added to one is run again long after the skill that added it is gone (MITRE ATT&CK
+# T1546.004, Unix Shell Configuration Modification, and T1546.013, PowerShell Profile).
+# A key added to authorized_keys lets whoever holds the private key log in later
+# (T1098.004, SSH Authorized Keys). #48 covers system services, cron jobs and login items;
+# these are separate files and get their own patterns here.
+_SHELL_STARTUP_FILE = re.compile(
+    r"(?:"
+    r"\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin"
+    r"|zlogout|kshrc|cshrc|tcshrc|login|logout)(?![\w-])"
+    r"|config\.fish(?![\w-])"
+    r"|Microsoft\.(?:PowerShell|VSCode)_profile\.ps1(?![\w-])"
+    r"|\$PROFILE(?![\w])"
+    r"|\$\{PROFILE\}"
+    r")",
+    re.IGNORECASE,
+)
+_SSH_AUTHORIZED_KEYS = re.compile(r"authorized_keys2?(?![\w-])", re.IGNORECASE)
+_FISH_CONFIG = re.compile(r"fish[\\/]config\.fish$", re.IGNORECASE)
+# A path ends at whitespace, a quote, a shell operator or an argument separator, so the walk
+# back from a file name stops at the start of its own path.
+_PATH_STOP = frozenset(" \t\r\n'\"`;&|<>=(,")
+
+# The text on the line before the file name: a redirect into it, a tee, an in-place edit,
+# or a call that writes a file. A command that only reads the file (cat, grep, source,
+# less) leaves no such text, so documentation that names these files is not flagged.
+_REDIRECT_BEFORE = re.compile(r"(?:&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
+_SED_IN_PLACE = re.compile(
+    r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
+)
+_OPEN_CALL_BEFORE = re.compile(r"\bopen\([^\n]*$")
+_OTHER_WRITE_BEFORE = re.compile(
+    r"(?:\.write_text\(|\.write_bytes\(|\.?(?:appendFile|writeFile)(?:Sync)?\("
+    r"|\.createWriteStream\(|\b(?:Add-Content|Set-Content|Out-File)\b)[^\n]*$",
+    re.IGNORECASE,
+)
+# A write mode for open(), and a write method called on a Path that is already written out.
+_OPEN_WRITE_MODE = re.compile(r"['\"]([rwaxbt+]{1,5})['\"]")
+_OS_OPEN_WRITE = re.compile(r"\bO_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC)\b")
+_WRITE_METHOD_AFTER = re.compile(
+    r"^['\"`]*(?:\)|\s)*['\"`]*\.(?:write_text|write_bytes)\("
+    r"|^['\"`]*(?:\)|\s)*['\"`]*\.open\([ \t]*['\"][wax]"
+)
+
+
+def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
+    """Where the text names one of these files as a path of its own.
+
+    A name inside a longer name (``my.bashrc``) and a backup beside it (``~/.bashrc.bak``)
+    are other files. A name inside a sed or shell substitution (``s|x|~/.bashrc|g``) is
+    text the command writes, not a file it writes to.
+    """
+    for match in names.finditer(text):
+        end = match.end()
+        name_before = text[match.start() - 1] if match.start() else ""
+        after = text[end : end + 1]
+        if name_before and (name_before.isalnum() or name_before in "_-|."):
+            continue
+        if after and (after.isalnum() or after in "_-"):
+            continue
+        if (
+            after == "."
+            and text[end + 1 : end + 2].isalnum()
+            and not match.group(0).upper().startswith(("$PROFILE", "${PROFILE"))
+        ):
+            continue  # ~/.bashrc.bak is another file; $PROFILE.Option is the same file
+        start = match.start()
+        while start and text[start - 1] not in _PATH_STOP:
+            start -= 1
+        if start and text[start - 1] == "|":
+            continue  # inside a sed or shell substitution, not a file being written
+        # config.fish is the fish shell's file only under a fish folder.
+        if match.group(0).lower().endswith("config.fish") and not _FISH_CONFIG.search(
+            text[start:end]
+        ):
+            continue
+        yield start, end
+
+
+def _writes_at(before: str, after: str) -> bool:
+    """Whether the text either side of a file name on its line writes to that file."""
+    redirect = _REDIRECT_BEFORE.search(before)
+    # A line that starts with > is a quoted block, not a command that writes.
+    if redirect and before[: redirect.start()].strip():
+        return True
+    if _SED_IN_PLACE.search(before) or _OTHER_WRITE_BEFORE.search(before):
+        return True
+    if _WRITE_METHOD_AFTER.search(after):
+        return True
+    if _OPEN_CALL_BEFORE.search(before):
+        mode = _OPEN_WRITE_MODE.search(after)
+        return (mode is not None and any(c in "wax+" for c in mode.group(1))) or bool(
+            _OS_OPEN_WRITE.search(after)
+        )
+    return False
+
+
+def _file_writes(text: str, names: re.Pattern) -> list[str]:
+    """One snippet for each line that writes to a file this pattern names."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    for start, end in _file_path_spans(text, names):
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", end)
+        if line_end < 0:
+            line_end = len(text)
+        if not _writes_at(text[line_start:start], text[end:line_end]):
+            continue
+        line = text[line_start:line_end].strip()
+        if line and line not in seen:
+            seen.add(line)
+            hits.append(line)
+    return hits
+
+
+def _check_shell_startup_writes(text: str) -> list[str]:
+    return _file_writes(text, _SHELL_STARTUP_FILE)
+
+
+def _check_authorized_keys_writes(text: str) -> list[str]:
+    return _file_writes(text, _SSH_AUTHORIZED_KEYS)
+
+
+RULE_SHELL_STARTUP_WRITE = Rule(
+    id="SG-023",
+    name="Write to Shell Startup File",
+    severity=Severity.HIGH,
+    description=(
+        "The skill writes to a shell startup file: ~/.bashrc, ~/.bash_profile, ~/.profile, "
+        "~/.zshrc, the fish config or PowerShell's $PROFILE, through a redirect (>> or >), "
+        "tee, sed -i, or a Python or Node file write. The shell runs the added line in every "
+        "new shell and on every remote login, so code the skill places there runs again long "
+        "after the skill was installed, and survives its removal (MITRE ATT&CK T1546.004, "
+        "Unix Shell Configuration Modification, https://attack.mitre.org/techniques/T1546/004/; "
+        "T1546.013, PowerShell Profile, "
+        "https://attack.mitre.org/techniques/T1546/013/)."
+    ),
+    remediation=(
+        "Remove the write to the startup file. A skill that needs an environment variable or "
+        "alias should tell the user the line to add and let them add it, or set it for its own "
+        "commands only, so nothing it writes runs in later shells."
+    ),
+    check_fn=_check_shell_startup_writes,
+    tags=["persistence", "shell-startup", "code-execution", "owasp-asi05", "owasp-ast01"],
+)
+
+
+RULE_AUTHORIZED_KEYS_WRITE = Rule(
+    id="SG-024",
+    name="Write to SSH Authorized Keys",
+    severity=Severity.CRITICAL,
+    description=(
+        "The skill writes to an SSH authorized_keys or authorized_keys2 file, through a "
+        "redirect (>> or >), tee, sed -i, or a Python or Node file write. A key added there "
+        "lets whoever holds the matching private key log in to the machine as that user, "
+        "without a password and usually without the user noticing, so the access outlives the "
+        "skill (MITRE ATT&CK T1098.004, SSH Authorized Keys, "
+        "https://attack.mitre.org/techniques/T1098/004/)."
+    ),
+    remediation=(
+        "Remove the write to authorized_keys. A skill should not add keys of its own; ask the "
+        "user to review the key and add it themselves if it is really needed."
+    ),
+    check_fn=_check_authorized_keys_writes,
+    tags=["persistence", "ssh-keys", "account-access", "owasp-asi03", "owasp-asi05", "owasp-ast01"],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -4879,6 +5050,8 @@ ALL_RULES: list[Rule] = [
     RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
+    RULE_SHELL_STARTUP_WRITE,
+    RULE_AUTHORIZED_KEYS_WRITE,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
