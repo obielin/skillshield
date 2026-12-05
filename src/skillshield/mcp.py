@@ -149,7 +149,13 @@ def _parse_json(text: str) -> ToolListing | None:
     result = data.get("result")
     # A JSON-RPC body lives under "result". A tools/list saved with the tools
     # beside "jsonrpc" still uses the top-level object, as before.
-    if "jsonrpc" in data and isinstance(result, dict) and _has_mcp_body(result):
+    # Tools saved at the top level are never dropped for text under "result".
+    if (
+        "jsonrpc" in data
+        and isinstance(result, dict)
+        and _has_mcp_body(result)
+        and ("tools" in result or "tools" not in data)
+    ):
         holder, prefix, form = result, ["result"], "jsonrpc"
     else:
         holder, prefix, form = data, [], "manifest"

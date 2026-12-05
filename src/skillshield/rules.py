@@ -3904,7 +3904,7 @@ def _json_runner_matches(text: str) -> list[str]:
     for written in _ONE_LINE_ARGS.finditer(text):
         try:
             values = json.loads(written.group(1))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if all(isinstance(value, str) for value in values):
             one_line_args.setdefault(tuple(values), written.group(0))
@@ -3914,12 +3914,12 @@ def _json_runner_matches(text: str) -> list[str]:
             continue
         try:
             as_written.setdefault(json.loads(literal.group(0)), literal.group(0))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
     for block in _json_blocks(text):
         try:
             nodes = [json.loads(block)]
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         while nodes:
             node = nodes.pop()
@@ -4571,9 +4571,12 @@ _SPACED_PATH_PART = re.compile(
 )
 
 
+_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
 def _refers_to(rest: str, names: dict[str, str]) -> bool:
     """Whether the text after a fetch refers to one of these variables."""
-    present = [name for name in names if name in rest]
+    present = names.keys() & set(_WORD.findall(rest))
     if not present:
         return False  # the cheap check: most fetches name none of them
     referenced = {
@@ -4649,14 +4652,15 @@ def _check_credential_store_access(text: str) -> list[str]:
     # values that name a metadata address are kept, so a command without an address needs
     # reading only while one of them is set (to see it fetched or assigned something else).
     assignments: dict[str, str] = {}
-    # Matches any tracked variable name as a whole word. A command without an address that
-    # names none of them can neither fetch one nor reassign one, so it is skipped before it
-    # is split into stages.
-    tracked: re.Pattern[str] | None = None
+    # A command without an address that names none of the tracked variables can neither
+    # fetch one nor reassign one, so it is skipped before it is split into stages. The check
+    # reads the command's words once, so it costs the same however many names are tracked.
     for lines in _shell_commands(text) if _METADATA_HOST.search(text) else []:
         command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
         host = _METADATA_HOST.search(command)
-        if host is None and (tracked is None or not tracked.search(command)):
+        if host is None and (
+            not assignments or assignments.keys().isdisjoint(_WORD.findall(command))
+        ):
             continue
         fetched = False
         for stage in _stages(command):
@@ -4676,11 +4680,6 @@ def _check_credential_store_access(text: str) -> list[str]:
                         assignments[name] = value
                     else:
                         assignments.pop(name, None)
-                tracked = (
-                    re.compile(r"\b(?:" + "|".join(map(re.escape, assignments)) + r")\b")
-                    if assignments
-                    else None
-                )
         if host is None:
             if fetched:
                 # The address is in a variable: report the line with the fetch.
@@ -4982,7 +4981,13 @@ _OPEN_CALL_BEFORE = re.compile(r"\bopen\(")
 _WRITE_CALL_BEFORE = re.compile(
     r"\.?(?:appendFile|writeFile)(?:Sync)?\(|\.createWriteStream\(", re.IGNORECASE
 )
-_POWERSHELL_WRITE_BEFORE = re.compile(r"\b(?:Add-Content|Set-Content|Out-File)\b", re.IGNORECASE)
+# A PowerShell write names its file first, or after -Path: Set-Content log.txt '... $PROFILE'
+# writes log.txt.
+_POWERSHELL_WRITE_BEFORE = re.compile(
+    r"\b(?:Add-Content|Set-Content|Out-File)\b(?:[ \t]+-(?:Append|Force|NoNewline|NoClobber))*"
+    r"[ \t]+(?:-(?:Path|FilePath|LiteralPath)[ \t]+)?['\"]?$",
+    re.IGNORECASE,
+)
 # A write mode for open(), and a write method called on a Path that is already written out.
 _OPEN_WRITE_MODE = re.compile(r"['\"]([rwaxbt+]{1,5})['\"]")
 _OS_OPEN_WRITE = re.compile(r"\bO_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC)\b")
@@ -5065,17 +5070,32 @@ def _call_arguments(after: str, depth: int) -> str:
     return after
 
 
+def _inside_quotes(text: str) -> bool:
+    """Whether the end of this text is inside a quoted string."""
+    quote = ""
+    for char in text:
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+    return bool(quote)
+
+
 def _writes_at(before: str, after: str, path: str) -> bool:
     """Whether the text either side of a file name, in its own command, writes to that file."""
     # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
     for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
         head = before[: brk.start()]
-        if head.count("'") % 2 == 0 and head.count('"') % 2 == 0:
+        if not _inside_quotes(head):
             before = before[brk.end() :]
             break
     if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
         return False
     redirect = _REDIRECT_BEFORE.search(before)
+    # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
+    if redirect and _inside_quotes(before[: redirect.start()]):
+        redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.
     if redirect and (
