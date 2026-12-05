@@ -150,7 +150,7 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates each finding by the text that matched, never above the rule's `severity`, and a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 24 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 25 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re

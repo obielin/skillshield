@@ -558,19 +558,22 @@ class SkillScanner:
                         for hit in field_result.findings:
                             _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
                             snippets.extend(s for s in hit.snippets if s not in snippets)
-                            if hit.rated_severity is not None:
+                            if hit.rule.severity_fn is not None:
+                                # A field whose rating failed keeps the rule's own severity.
                                 tool_rated[hit.rule_id] = _highest(
-                                    tool_rated.get(hit.rule_id), hit.rated_severity
+                                    tool_rated.get(hit.rule_id), hit.severity
                                 )
                 for rule_id, (rule, snippets) in tool_hits.items():
                     finding = by_rule.get(rule_id)
+                    found_before = finding is not None
                     if finding is None:
                         finding = Finding(rule=rule, snippets=[], line_numbers=[])
                         findings.append(finding)
                         by_rule[rule_id] = finding
                     if rule_id in tool_rated:
+                        # Only a finding that was already there brings its own severity.
                         finding.rated_severity = _highest(
-                            finding.rated_severity, tool_rated[rule_id]
+                            finding.severity if found_before else None, tool_rated[rule_id]
                         )
                     # Prefer the tool-labelled version of evidence also found in raw JSON.
                     finding.snippets = [s for s in finding.snippets if s not in snippets]

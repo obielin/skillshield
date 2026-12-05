@@ -4175,20 +4175,47 @@ _WRITTEN_CSI_RE = re.compile(
 _WRITTEN_OSC_RE = re.compile(r"\d{1,4};")
 
 
-def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
-    """Apply a colour or style sequence to a line's [text, background] colours, and say
-    whether it hides the text: it conceals it (8), or text and background end up one colour.
+def _sgr_number(part: str) -> int | None:
+    """One SGR number: leading zeros do not count, and a placeholder or a number too long for
+    a colour is not known."""
+    digits = part.lstrip("0") or ("0" if part else "")
+    return int(digits) if digits.isdigit() and len(digits) <= 3 else None
 
-    A placeholder or a number too long for a colour stands for a colour that is not known.
+
+def _extended_colour(parts: list[str]) -> tuple[int, ...] | None:
+    """The colour after 38 or 48: `5;n` (or `5:n`) is colour n of 256, and `2;r;g;b` (or
+    `2:r:g:b`, or `2:space:r:g:b` with a colour space first) a colour by value. A part that is
+    missing or not known leaves the colour unknown."""
+    numbers = [_sgr_number(part) if part else None for part in parts]
+    if numbers[:1] == [5] and len(numbers) == 2:
+        value = numbers[1:]
+    elif numbers[:1] == [2] and len(numbers) in (4, 5):
+        value = numbers[-3:]
+    else:
+        return None
+    return None if None in value else tuple(value)
+
+
+def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
+    """Apply a colour or style sequence to the [text, background] colours, and say whether it
+    hides the text: it conceals it (8), or text and background end up one colour.
+
+    Semicolons separate parameters, and an empty one is 0, which resets everything. A colon
+    keeps a parameter's subparameters together (`38:2::255:0:8` is one colour, and `4:3` one
+    underline style), so a colour's parts are never read as codes of their own.
     """
-    codes = [
-        int(part) if part.isdigit() and len(part) <= 3 else None
-        for part in re.split(r"[;:]", params)
-        if part
-    ]
+    entries = params.split(";")
     i = 0
-    while i < len(codes):
-        code = codes[i]
+    while i < len(entries):
+        entry = entries[i]
+        if ":" in entry:
+            head, *parts = entry.split(":")
+            code = _sgr_number(head)
+            if code in (38, 48):
+                colours[0 if code == 38 else 1] = _extended_colour(parts)
+            i += 1
+            continue
+        code = _sgr_number(entry) if entry else 0
         if code == 8:
             return True
         if code == 0:
@@ -4204,10 +4231,12 @@ def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
         elif code in (38, 48):
             # 38;5;n picks colour n of 256 and 38;2;r;g;b a colour by value; 48 does the same
             # for the background.
-            size = {5: 1, 2: 3}.get(codes[i + 1] if i + 1 < len(codes) else None, 0)
-            value = tuple(codes[i + 2 : i + 2 + size])
-            known = size and len(value) == size and None not in value
-            colours[0 if code == 38 else 1] = value if known else None
+            size = {"5": 1, "2": 3}.get(
+                entries[i + 1].lstrip("0") if i + 1 < len(entries) else "", 0
+            )
+            colours[0 if code == 38 else 1] = (
+                _extended_colour(entries[i + 1 : i + 2 + size]) if size else None
+            )
             i += 1 + size
         i += 1
     return colours[0] is not None and colours[0] == colours[1]
@@ -4252,22 +4281,23 @@ def _terminal_sequence_level(
 def _terminal_escape_hits(text: str) -> list[tuple[int, Severity, str]]:
     """The line, severity and snippet of each line with a terminal escape sequence in it.
 
-    A line is as severe as its worst sequence. Its snippet starts just before that sequence,
-    with control characters shown escaped, so printing a finding cannot run them.
+    A line is as severe as its worst sequence. Its snippet starts just before the first
+    sequence that makes it so, with control characters shown escaped, so printing a finding
+    cannot run them.
     """
     if not _TERMINAL_INTRODUCER_RE.search(text):
         return []
     hits: list[tuple[int, Severity, str]] = []
+    # A terminal keeps colours across a line break until a later sequence changes them.
+    colours: list[tuple[int, ...] | None] = [None, None]
     for lineno, line in enumerate(text.splitlines(), start=1):
         worst: Severity | None = None
         at = 0
-        colours: list[tuple[int, ...] | None] = [None, None]
         for intro in _TERMINAL_INTRODUCER_RE.finditer(line):
             level = _terminal_sequence_level(line, intro, colours)
-            if level is Severity.HIGH:
+            if level is Severity.HIGH and worst is not Severity.HIGH:
                 worst, at = level, intro.start()
-                break
-            if level is not None and worst is None:
+            elif level is not None and worst is None:
                 worst, at = level, intro.start()
         if worst is None:
             continue

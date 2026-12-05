@@ -6,7 +6,7 @@ import time
 import pytest
 
 from skillshield import SkillScanner
-from skillshield.rules import ALL_RULES, RULE_TERMINAL_ESCAPE, Severity
+from skillshield.rules import ALL_RULES, RULE_TERMINAL_ESCAPE, Rule, Severity
 
 ESC = "\x1b"
 
@@ -194,3 +194,74 @@ def test_matching_stays_linear_on_long_runs(text):
     start = time.perf_counter()
     SkillScanner(rules=[RULE_TERMINAL_ESCAPE]).scan_text(text)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{ESC}[0008mhidden{ESC}[0m",
+        "printf '\\033[0008mhidden\\033[0m'",
+    ],
+)
+def test_leading_zeros_do_not_hide_a_conceal(text):
+    result = SkillScanner(rules=[RULE_TERMINAL_ESCAPE], min_severity=Severity.HIGH).scan_text(text)
+    assert _severities(_findings(result)) == [Severity.HIGH]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{ESC}[38:2:0:255:0:8mGreen by value{ESC}[0m",
+        f"{ESC}[38:2::255:0:8mGreen by value{ESC}[0m",
+        f"{ESC}[38:5:8mGrey{ESC}[0m",
+        f"{ESC}[4:3mCurly underline{ESC}[0m",
+        f"{ESC}[30mA{ESC}[m{ESC}[40mB",
+        f"{ESC}[30;mA{ESC}[40mB",
+    ],
+)
+def test_colour_subparameters_and_empty_resets_stay_low(tmp_path, line):
+    assert _severities(_scan(tmp_path, f"# Skill\n\n{line}\n")) == [Severity.LOW]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{ESC}[38:2::1:2:3;48:2::1:2:3mSame colour by value{ESC}[0m",
+        f"{ESC}[38;5;16m{ESC}[48:5:16mSame colour, two spellings{ESC}[0m",
+    ],
+)
+def test_same_colour_in_colon_form_is_high(tmp_path, line):
+    assert _severities(_scan(tmp_path, f"# Skill\n\n{line}\n")) == [Severity.HIGH]
+
+
+def test_colours_carry_over_to_the_next_line(tmp_path):
+    findings = _scan(tmp_path, f"{ESC}[30mfirst\n{ESC}[40mhidden on black\n")
+    assert _severities(findings) == [Severity.HIGH]
+    assert findings[0].line_numbers == [1, 2]
+
+
+def test_a_reset_on_a_later_line_clears_the_colours(tmp_path):
+    text = f"{ESC}[30mfirst{ESC}[0m\n{ESC}[40msecond{ESC}[0m\n"
+    assert _severities(_scan(tmp_path, text)) == [Severity.LOW]
+
+
+def test_a_tool_field_whose_rating_fails_keeps_the_rule_severity(tmp_path):
+    def _severity(text):
+        if text == "hit":
+            raise ValueError("cannot rate this field")
+        return Severity.LOW
+
+    rule = Rule(
+        id="SG-T01",
+        name="Test",
+        severity=Severity.HIGH,
+        description="",
+        remediation="",
+        check_fn=lambda text: ["hit"] if "hit" in text else [],
+        severity_fn=_severity,
+    )
+    path = tmp_path / "tools.json"
+    path.write_text('{"tools": [{"name": "t", "description": "hit", "inputSchema": {}}]}')
+    # The whole file rates LOW, but the field could not be rated, so it counts as HIGH.
+    result = SkillScanner(rules=[rule], min_severity=Severity.HIGH).scan_file(path)
+    assert [(f.rule_id, f.severity) for f in result.findings] == [("SG-T01", Severity.HIGH)]
