@@ -6,6 +6,7 @@ Please read this whole page before you open a pull request. The pull request tem
 
 ## Why contribute here
 
+- **Your work reaches real users.** SkillShield has 300+ stars and ships from PyPI and as a GitHub Action, pull requests are merged most weeks, and a merged change goes out in the next release under your name.
 - **The scope is small and the code is readable.** Five modules, no runtime dependencies, and a test suite that runs in about a minute. You can understand the whole project in an afternoon.
 - **Rules are a natural first contribution.** Each rule is one self-contained block in `src/skillshield/rules.py` with its own tests, so a new rule rarely touches anything else.
 - **Every PR gets a human review.** A maintainer reads each one by hand. You will get specific feedback, not a bot verdict.
