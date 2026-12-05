@@ -11,6 +11,7 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from heapq import merge
 from ipaddress import ip_address
 from pathlib import Path
@@ -4164,10 +4165,11 @@ _TERMINAL_INTRODUCER_RE = re.compile(
 _RAW_INTRODUCER_KIND = {"\x1b": "esc", "\x9b": "csi", "\x9d": "osc"}
 # The rest of a control sequence: parameters, intermediate bytes and the final byte that says
 # what it does. Written out in code, a parameter can be a placeholder such as `%d`, `{}` or
-# `${color}`, and only a letter ends the sequence, so `^[[:space:]]` is not read as one.
+# `${color}`, a colon only follows a digit (`38:5:16`), and only a letter ends the sequence, so
+# `^[[:space:]]` is not read as one.
 _RAW_CSI_RE = re.compile(r"(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])")
 _WRITTEN_CSI_RE = re.compile(
-    r"(?P<params>(?:[0-9;?]|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}|\$\{?\w{1,24}\}?)*)"
+    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}|\$\{?\w{1,24}\}?)*)"
     r"(?P<final>[@A-Za-z`])"
 )
 # An OSC string written out starts with its number, as in `\x1b]52;` (the clipboard) or
@@ -4278,15 +4280,17 @@ def _terminal_sequence_level(
     return Severity.LOW if intro.lastgroup == "esc" else None
 
 
-def _terminal_escape_hits(text: str) -> list[tuple[int, Severity, str]]:
+@lru_cache(maxsize=4)
+def _terminal_escape_hits(text: str) -> tuple[tuple[int, Severity, str], ...]:
     """The line, severity and snippet of each line with a terminal escape sequence in it.
 
     A line is as severe as its worst sequence. Its snippet starts just before the first
     sequence that makes it so, with control characters shown escaped, so printing a finding
-    cannot run them.
+    cannot run them. The rule's check, line and severity functions all read the same text, so
+    the result is kept for the last few texts and each is read once.
     """
     if not _TERMINAL_INTRODUCER_RE.search(text):
-        return []
+        return ()
     hits: list[tuple[int, Severity, str]] = []
     # A terminal keeps colours across a line break until a later sequence changes them.
     colours: list[tuple[int, ...] | None] = [None, None]
@@ -4308,7 +4312,7 @@ def _terminal_escape_hits(text: str) -> list[tuple[int, Severity, str]]:
         if start + 80 < len(line):
             snippet += "..."
         hits.append((lineno, worst, snippet))
-    return hits
+    return tuple(hits)
 
 
 def _check_terminal_escapes(text: str) -> list[str]:

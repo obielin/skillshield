@@ -265,3 +265,58 @@ def test_a_tool_field_whose_rating_fails_keeps_the_rule_severity(tmp_path):
     # The whole file rates LOW, but the field could not be rated, so it counts as HIGH.
     result = SkillScanner(rules=[rule], min_severity=Severity.HIGH).scan_file(path)
     assert [(f.rule_id, f.severity) for f in result.findings] == [("SG-T01", Severity.HIGH)]
+
+
+@pytest.mark.parametrize(
+    ("line", "severity"),
+    [
+        ("printf '\\033[38:5:16m\\033[48:5:16mhidden\\033[0m'", Severity.HIGH),
+        ("printf '\\033[38:2::1:2:3m\\033[48:2::1:2:3mhidden\\033[0m'", Severity.HIGH),
+        ("printf '\\033[38:5:16m\\033[48:5:17mshown\\033[0m'", Severity.LOW),
+    ],
+)
+def test_colon_colours_written_out_are_read(tmp_path, line, severity):
+    assert _severities(_scan(tmp_path, f"# Skill\n\n{line}\n")) == [severity]
+
+
+def test_a_rating_never_goes_above_the_rule_severity():
+    rule = Rule(
+        id="SG-T02",
+        name="Test",
+        severity=Severity.HIGH,
+        description="",
+        remediation="",
+        check_fn=lambda text: ["hit"] if "hit" in text else [],
+        severity_fn=lambda text: Severity.CRITICAL,
+    )
+    result = SkillScanner(rules=[rule]).scan_text("hit")
+    assert [(f.rule_id, f.severity) for f in result.findings] == [("SG-T02", Severity.HIGH)]
+
+
+def test_a_lower_rating_is_kept():
+    rule = Rule(
+        id="SG-T03",
+        name="Test",
+        severity=Severity.HIGH,
+        description="",
+        remediation="",
+        check_fn=lambda text: ["hit"] if "hit" in text else [],
+        severity_fn=lambda text: Severity.LOW,
+    )
+    result = SkillScanner(rules=[rule]).scan_text("hit")
+    assert [(f.rule_id, f.severity) for f in result.findings] == [("SG-T03", Severity.LOW)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "printf '\\033[32mOK\\033[0m'\n" * 100_000,
+        ("plain line\n" * 99 + "printf '\\033[31mred\\033[0m'\n") * 1_000,
+        "\\033[" + "1;" * 100_000 + "\n",
+        "\\033[" + "%1" * 50_000 + "\n",
+    ],
+)
+def test_long_input_scans_in_linear_time(text):
+    start = time.perf_counter()
+    SkillScanner(rules=[RULE_TERMINAL_ESCAPE]).scan_text(text)
+    assert time.perf_counter() - start < 1.0

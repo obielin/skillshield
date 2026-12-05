@@ -198,6 +198,13 @@ def _highest(*severities: Severity | None) -> Severity | None:
     return max(given, key=_SEVERITY_WEIGHTS.__getitem__) if given else None
 
 
+def _at_most(severity: Severity | None, ceiling: Severity) -> Severity | None:
+    """A rating, lowered to the rule's own severity when it is above it."""
+    if severity is None:
+        return None
+    return min(severity, ceiling, key=_SEVERITY_WEIGHTS.__getitem__)
+
+
 # The checks that shorten a match cut it at 80 characters and add "...".
 _CUT_SHORT_LENGTH = 80 + len("...")
 
@@ -507,8 +514,9 @@ class SkillScanner:
             if rule.severity_fn is not None:
                 matched = ([text] if snippets else []) + ([hidden] if found_hidden else [])
                 try:
-                    rated = _highest(
-                        *(rule.severity_fn(part) for part in matched + matched_payloads)
+                    rated = _at_most(
+                        _highest(*(rule.severity_fn(part) for part in matched + matched_payloads)),
+                        rule.severity,
                     )
                 except Exception:
                     rated = None
