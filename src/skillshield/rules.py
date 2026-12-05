@@ -39,15 +39,16 @@ class Rule:
     pattern: re.Pattern | None = None
     check_fn: Callable[[str], list[str]] | None = None
     tags: list[str] = field(default_factory=list)
+    # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
+    # reports the line where each tool starts. It only runs on files that are listings.
+    listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
+    # New fields go last, so a rule written with positional arguments keeps working.
     # A rule whose snippets are not the text as written (control characters shown escaped,
     # say) gives the lines of its matches here, read from the text and never from a snippet.
     line_fn: Callable[[str], list[int]] | None = None
     # A rule whose findings are not all as severe as the rule rates each one here, by the
     # text that matched. It never rates a finding above the rule's own severity.
     severity_fn: Callable[[str], Severity] | None = None
-    # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
-    # reports the line where each tool starts. It only runs on files that are listings.
-    listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
 
     def match(self, text: str) -> list[str]:
         """Return list of matched snippets (empty = no match)."""
