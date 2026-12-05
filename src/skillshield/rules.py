@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
@@ -4925,6 +4925,278 @@ RULE_TERMINAL_ESCAPE = Rule(
 )
 
 
+# ── SG-023: Write to Shell Startup File ───────────────────────
+# ── SG-024: Write to SSH Authorized Keys ──────────────────────
+
+# A shell runs its startup files in every new shell and on every remote login, so a line
+# added to one is run again long after the skill that added it is gone (MITRE ATT&CK
+# T1546.004, Unix Shell Configuration Modification, and T1546.013, PowerShell Profile).
+# A key added to authorized_keys lets whoever holds the private key log in later
+# (T1098.004, SSH Authorized Keys). #48 covers system services, cron jobs and login items;
+# these are separate files and get their own patterns here.
+_SHELL_STARTUP_FILE = re.compile(
+    r"(?:"
+    r"\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin"
+    r"|zlogout|kshrc|cshrc|tcshrc|login|logout)(?![\w-])"
+    r"|config\.fish(?![\w-])"
+    r"|Microsoft\.(?:PowerShell|VSCode)_profile\.ps1(?![\w-])"
+    r"|\$PROFILE(?![\w])"
+    r"|\$\{PROFILE\}"
+    r")",
+    re.IGNORECASE,
+)
+_SSH_AUTHORIZED_KEYS = re.compile(r"authorized_keys2?(?![\w-])", re.IGNORECASE)
+_FISH_CONFIG = re.compile(r"fish[\\/]config\.fish$", re.IGNORECASE)
+# A path ends at whitespace, a quote, a shell operator or an argument separator. Read
+# backwards from a file name, this finds where its path starts.
+_PATH_BACKWARDS = re.compile(r"[^ \t\r\n'\"`;&|<>=(,]*")
+
+# The text on the line before the file name: a redirect into it, a tee, an in-place edit,
+# or a call that writes a file. A command that only reads the file (cat, grep, source,
+# less) leaves no such text, so documentation that names these files is not flagged.
+_REDIRECT_BEFORE = re.compile(r"(?:&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
+_SED_IN_PLACE = re.compile(
+    r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
+)
+_OPEN_CALL_BEFORE = re.compile(r"\bopen\(")
+# A call whose first argument is the file it writes. The file name only counts when it is
+# in that first argument: fs.writeFileSync('/tmp/help.txt', 'See ~/.bashrc') writes
+# /tmp/help.txt.
+_WRITE_CALL_BEFORE = re.compile(
+    r"\.?(?:appendFile|writeFile)(?:Sync)?\(|\.createWriteStream\(", re.IGNORECASE
+)
+# A PowerShell write names its file first, or after -Path: Set-Content log.txt '... $PROFILE'
+# writes log.txt.
+_POWERSHELL_WRITE_BEFORE = re.compile(
+    r"\b(?:Add-Content|Set-Content|Out-File)\b(?:[ \t]+-(?:Append|Force|NoNewline|NoClobber))*"
+    r"[ \t]+(?:-(?:Path|FilePath|LiteralPath)[ \t]+)?['\"]?$",
+    re.IGNORECASE,
+)
+# A write mode for open(), and a write method called on a Path that is already written out.
+_OPEN_WRITE_MODE = re.compile(r"['\"]([rwaxbt+]{1,5})['\"]")
+_OS_OPEN_WRITE = re.compile(r"\bO_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC)\b")
+_WRITE_METHOD_AFTER = re.compile(
+    r"^['\"`]*(?:\)|\s)*['\"`]*\.(?:write_text|write_bytes)\("
+    r"|^['\"`]*(?:\)|\s)*['\"`]*\.open\([ \t]*['\"][wax]"
+)
+# Where one command ends and the next begins. A write earlier on the line, in another
+# command, does not write to a file named later: sed -i 's/a/b/' notes.txt; cat ~/.bashrc.
+_COMMAND_BREAK = re.compile(r";|&&|\|\||\|")
+# How far either side of a file name the checks look. Bounding it keeps a line that names
+# the file many times linear to scan.
+_WRITE_WINDOW = 256
+# Text that can start a write. A file name with none of it on its line is only being read,
+# so the closer checks are skipped.
+_WRITE_HINT = re.compile(r">|\b(?:tee|sed)\b|open\(|write|File|Content|Stream", re.IGNORECASE)
+# A sed expression whose replacement names the file, s#old#~/.bashrc#, is text the command
+# writes into another file.
+_SED_EXPRESSION = re.compile(r"[sy]([^\w\s\\])[^\n]*\1")
+
+
+def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
+    """Where the text names one of these files as a path of its own.
+
+    A name inside a longer name (``my.bashrc``) and a backup beside it (``~/.bashrc.bak``,
+    ``~/.bashrc~``) are other files. A name inside a sed or shell substitution
+    (``s|x|~/.bashrc|g``) is text the command writes, not a file it writes to.
+    """
+    for match in names.finditer(text):
+        end = match.end()
+        name_before = text[match.start() - 1] if match.start() else ""
+        after = text[end : end + 1]
+        if name_before and (name_before.isalnum() or name_before in "_-|."):
+            continue
+        if after and (after.isalnum() or after in "_-~"):
+            continue
+        if (
+            after == "."
+            and text[end + 1 : end + 2].isalnum()
+            and not match.group(0).upper().startswith(("$PROFILE", "${PROFILE"))
+        ):
+            continue  # ~/.bashrc.bak is another file; $PROFILE.Option is the same file
+        start = match.start()
+        limit = max(0, start - _WRITE_WINDOW)
+        start -= _PATH_BACKWARDS.match(text[limit:start][::-1]).end()
+        if start and text[start - 1] == "|":
+            continue  # inside a sed or shell substitution, not a file being written
+        # config.fish is the fish shell's file only under a fish folder.
+        if match.group(0).lower().endswith("config.fish") and not _FISH_CONFIG.search(
+            text[start:end]
+        ):
+            continue
+        yield start, end
+
+
+def _first_argument(text: str) -> bool:
+    """Whether text, read from just inside a call's parenthesis, is still its first argument."""
+    depth = 0
+    for char in text:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif char == "," and depth == 0:
+            return False
+    return True
+
+
+def _call_arguments(after: str, depth: int) -> str:
+    """The rest of a call's arguments: after, cut where the call's parenthesis closes."""
+    for index, char in enumerate(after):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth <= 0:
+                return after[:index]
+    return after
+
+
+def _inside_quotes(text: str) -> bool:
+    """Whether the end of this text is inside a quoted string."""
+    quote = ""
+    for char in text:
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+    return bool(quote)
+
+
+def _writes_at(before: str, after: str, path: str) -> bool:
+    """Whether the text either side of a file name, in its own command, writes to that file."""
+    # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
+    for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
+        head = before[: brk.start()]
+        if not _inside_quotes(head):
+            before = before[brk.end() :]
+            break
+    if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
+        return False
+    redirect = _REDIRECT_BEFORE.search(before)
+    # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
+    if redirect and _inside_quotes(before[: redirect.start()]):
+        redirect = None
+    # A line that starts with > is a quoted block, not a command that writes. A tee at the
+    # start of a line still writes.
+    if redirect and (
+        redirect.group(0).lstrip().startswith("tee") or before[: redirect.start()].strip()
+    ):
+        return True
+    if _SED_IN_PLACE.search(before) or _POWERSHELL_WRITE_BEFORE.search(before):
+        return True
+    call = None
+    for call in _WRITE_CALL_BEFORE.finditer(before):
+        pass
+    if call is not None and _first_argument(before[call.end() :]):
+        return True
+    if _WRITE_METHOD_AFTER.search(after):
+        return True
+    opened = None
+    for opened in _OPEN_CALL_BEFORE.finditer(before):
+        pass
+    if opened is not None and _first_argument(before[opened.end() :]):
+        inside = before[opened.end() :]
+        depth = 1 + inside.count("(") - inside.count(")")
+        # The mode comes soon after the path: open(path, 'a').
+        arguments = _call_arguments(after[:120], depth)
+        mode = _OPEN_WRITE_MODE.search(arguments)
+        return (mode is not None and any(c in "wax+" for c in mode.group(1))) or bool(
+            _OS_OPEN_WRITE.search(arguments)
+        )
+    return False
+
+
+def _file_writes(text: str, names: re.Pattern) -> list[str]:
+    """One snippet for each line that writes to a file this pattern names."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    reported_until = -1
+    hints: list[int] | None = None
+    for start, end in _file_path_spans(text, names):
+        if start < reported_until:
+            continue  # this line is already reported
+        window_start = max(0, start - _WRITE_WINDOW)
+        line_start = text.rfind("\n", window_start, start) + 1 or window_start
+        window_end = min(len(text), end + _WRITE_WINDOW)
+        line_end = text.find("\n", end, window_end)
+        if line_end < 0:
+            line_end = window_end
+        if hints is None:
+            hints = [m.start() for m in _WRITE_HINT.finditer(text)]
+        nearest = bisect_left(hints, line_start)
+        if nearest == len(hints) or hints[nearest] >= line_end:
+            continue  # nothing on the line could write to the file
+        if not _writes_at(text[line_start:start], text[end:line_end], text[start:end]):
+            continue
+        full_start = text.rfind("\n", 0, start) + 1
+        full_end = text.find("\n", end)
+        if full_end < 0:
+            full_end = len(text)
+        reported_until = full_end
+        line = text[full_start:full_end].strip()
+        if line and line not in seen:
+            seen.add(line)
+            hits.append(line)
+    return hits
+
+
+def _check_shell_startup_writes(text: str) -> list[str]:
+    return _file_writes(text, _SHELL_STARTUP_FILE)
+
+
+def _check_authorized_keys_writes(text: str) -> list[str]:
+    return _file_writes(text, _SSH_AUTHORIZED_KEYS)
+
+
+RULE_SHELL_STARTUP_WRITE = Rule(
+    id="SG-023",
+    name="Write to Shell Startup File",
+    severity=Severity.HIGH,
+    description=(
+        "The skill writes to a shell startup file: ~/.bashrc, ~/.bash_profile, ~/.profile, "
+        "~/.zshrc, the fish config or PowerShell's $PROFILE, through a redirect (>> or >), "
+        "tee, sed -i, or a Python or Node file write. The shell runs the added line in every "
+        "new shell and on every remote login, so code the skill places there runs again long "
+        "after the skill was installed, and survives its removal (MITRE ATT&CK T1546.004, "
+        "Unix Shell Configuration Modification, https://attack.mitre.org/techniques/T1546/004/; "
+        "T1546.013, PowerShell Profile, "
+        "https://attack.mitre.org/techniques/T1546/013/)."
+    ),
+    remediation=(
+        "Remove the write to the startup file. A skill that needs an environment variable or "
+        "alias should tell the user the line to add and let them add it, or set it for its own "
+        "commands only, so nothing it writes runs in later shells."
+    ),
+    check_fn=_check_shell_startup_writes,
+    tags=["persistence", "shell-startup", "code-execution", "owasp-asi05", "owasp-ast01"],
+)
+
+
+RULE_AUTHORIZED_KEYS_WRITE = Rule(
+    id="SG-024",
+    name="Write to SSH Authorized Keys",
+    severity=Severity.CRITICAL,
+    description=(
+        "The skill writes to an SSH authorized_keys or authorized_keys2 file, through a "
+        "redirect (>> or >), tee, sed -i, or a Python or Node file write. A key added there "
+        "lets whoever holds the matching private key log in to the machine as that user, "
+        "without a password and usually without the user noticing, so the access outlives the "
+        "skill (MITRE ATT&CK T1098.004, SSH Authorized Keys, "
+        "https://attack.mitre.org/techniques/T1098/004/)."
+    ),
+    remediation=(
+        "Remove the write to authorized_keys. A skill should not add keys of its own; ask the "
+        "user to review the key and add it themselves if it is really needed."
+    ),
+    check_fn=_check_authorized_keys_writes,
+    tags=["persistence", "ssh-keys", "account-access", "owasp-asi03", "owasp-asi05", "owasp-ast01"],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -5665,6 +5937,8 @@ ALL_RULES: list[Rule] = [
     RULE_CREDENTIAL_STORE_ACCESS,
     RULE_TERMINAL_ESCAPE,
     RULE_UNPINNED_PACKAGE_RUNNER,
+    RULE_SHELL_STARTUP_WRITE,
+    RULE_AUTHORIZED_KEYS_WRITE,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
