@@ -4168,8 +4168,11 @@ _RAW_INTRODUCER_KIND = {"\x1b": "esc", "\x9b": "csi", "\x9d": "osc"}
 # `${color}`, a colon only follows a digit (`38:5:16`), and only a letter ends the sequence, so
 # `^[[:space:]]` is not read as one.
 _RAW_CSI_RE = re.compile(r"(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])")
+# A variable takes all the digits after it, so $11 has one reading, not $1 and then 1;
+# otherwise an unterminated run of them takes exponential time.
 _WRITTEN_CSI_RE = re.compile(
-    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}|\$\{?\w{1,24}\}?)*)"
+    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}"
+    r"|\$\{\w{1,24}\}|\$(?:[0-9]{1,24}|[A-Za-z_]\w{0,23})(?![0-9]))*)"
     r"(?P<final>[@A-Za-z`])"
 )
 # An OSC string written out starts with its number, as in `\x1b]52;` (the clipboard) or

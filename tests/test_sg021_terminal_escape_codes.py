@@ -314,6 +314,9 @@ def test_a_lower_rating_is_kept():
         ("plain line\n" * 99 + "printf '\\033[31mred\\033[0m'\n") * 1_000,
         "\\033[" + "1;" * 100_000 + "\n",
         "\\033[" + "%1" * 50_000 + "\n",
+        "\\033[" + "$11" * 40 + "\n",
+        "\\033[" + "$a1" * 40 + "\n",
+        "\\033[" + "$11" * 50_000 + "\n",
     ],
 )
 def test_long_input_scans_in_linear_time(text):
