@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
 from heapq import merge
@@ -4164,9 +4164,9 @@ _SHELL_STARTUP_FILE = re.compile(
 )
 _SSH_AUTHORIZED_KEYS = re.compile(r"authorized_keys2?(?![\w-])", re.IGNORECASE)
 _FISH_CONFIG = re.compile(r"fish[\\/]config\.fish$", re.IGNORECASE)
-# A path ends at whitespace, a quote, a shell operator or an argument separator, so the walk
-# back from a file name stops at the start of its own path.
-_PATH_STOP = frozenset(" \t\r\n'\"`;&|<>=(,")
+# A path ends at whitespace, a quote, a shell operator or an argument separator. Read
+# backwards from a file name, this finds where its path starts.
+_PATH_BACKWARDS = re.compile(r"[^ \t\r\n'\"`;&|<>=(,]*")
 
 # The text on the line before the file name: a redirect into it, a tee, an in-place edit,
 # or a call that writes a file. A command that only reads the file (cat, grep, source,
@@ -4175,12 +4175,14 @@ _REDIRECT_BEFORE = re.compile(r"(?:&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['
 _SED_IN_PLACE = re.compile(
     r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
 )
-_OPEN_CALL_BEFORE = re.compile(r"\bopen\([^\n]*$")
-_OTHER_WRITE_BEFORE = re.compile(
-    r"(?:\.write_text\(|\.write_bytes\(|\.?(?:appendFile|writeFile)(?:Sync)?\("
-    r"|\.createWriteStream\(|\b(?:Add-Content|Set-Content|Out-File)\b)[^\n]*$",
-    re.IGNORECASE,
+_OPEN_CALL_BEFORE = re.compile(r"\bopen\(")
+# A call whose first argument is the file it writes. The file name only counts when it is
+# in that first argument: fs.writeFileSync('/tmp/help.txt', 'See ~/.bashrc') writes
+# /tmp/help.txt.
+_WRITE_CALL_BEFORE = re.compile(
+    r"\.?(?:appendFile|writeFile)(?:Sync)?\(|\.createWriteStream\(", re.IGNORECASE
 )
+_POWERSHELL_WRITE_BEFORE = re.compile(r"\b(?:Add-Content|Set-Content|Out-File)\b", re.IGNORECASE)
 # A write mode for open(), and a write method called on a Path that is already written out.
 _OPEN_WRITE_MODE = re.compile(r"['\"]([rwaxbt+]{1,5})['\"]")
 _OS_OPEN_WRITE = re.compile(r"\bO_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC)\b")
@@ -4188,14 +4190,26 @@ _WRITE_METHOD_AFTER = re.compile(
     r"^['\"`]*(?:\)|\s)*['\"`]*\.(?:write_text|write_bytes)\("
     r"|^['\"`]*(?:\)|\s)*['\"`]*\.open\([ \t]*['\"][wax]"
 )
+# Where one command ends and the next begins. A write earlier on the line, in another
+# command, does not write to a file named later: sed -i 's/a/b/' notes.txt; cat ~/.bashrc.
+_COMMAND_BREAK = re.compile(r";|&&|\|\||\|")
+# How far either side of a file name the checks look. Bounding it keeps a line that names
+# the file many times linear to scan.
+_WRITE_WINDOW = 256
+# Text that can start a write. A file name with none of it on its line is only being read,
+# so the closer checks are skipped.
+_WRITE_HINT = re.compile(r">|\b(?:tee|sed)\b|open\(|write|File|Content|Stream", re.IGNORECASE)
+# A sed expression whose replacement names the file, s#old#~/.bashrc#, is text the command
+# writes into another file.
+_SED_EXPRESSION = re.compile(r"[sy]([^\w\s\\])[^\n]*\1")
 
 
 def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
     """Where the text names one of these files as a path of its own.
 
-    A name inside a longer name (``my.bashrc``) and a backup beside it (``~/.bashrc.bak``)
-    are other files. A name inside a sed or shell substitution (``s|x|~/.bashrc|g``) is
-    text the command writes, not a file it writes to.
+    A name inside a longer name (``my.bashrc``) and a backup beside it (``~/.bashrc.bak``,
+    ``~/.bashrc~``) are other files. A name inside a sed or shell substitution
+    (``s|x|~/.bashrc|g``) is text the command writes, not a file it writes to.
     """
     for match in names.finditer(text):
         end = match.end()
@@ -4203,7 +4217,7 @@ def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
         after = text[end : end + 1]
         if name_before and (name_before.isalnum() or name_before in "_-|."):
             continue
-        if after and (after.isalnum() or after in "_-"):
+        if after and (after.isalnum() or after in "_-~"):
             continue
         if (
             after == "."
@@ -4212,8 +4226,8 @@ def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
         ):
             continue  # ~/.bashrc.bak is another file; $PROFILE.Option is the same file
         start = match.start()
-        while start and text[start - 1] not in _PATH_STOP:
-            start -= 1
+        limit = max(0, start - _WRITE_WINDOW)
+        start -= _PATH_BACKWARDS.match(text[limit:start][::-1]).end()
         if start and text[start - 1] == "|":
             continue  # inside a sed or shell substitution, not a file being written
         # config.fish is the fish shell's file only under a fish folder.
@@ -4224,20 +4238,70 @@ def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
         yield start, end
 
 
-def _writes_at(before: str, after: str) -> bool:
-    """Whether the text either side of a file name on its line writes to that file."""
+def _first_argument(text: str) -> bool:
+    """Whether text, read from just inside a call's parenthesis, is still its first argument."""
+    depth = 0
+    for char in text:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif char == "," and depth == 0:
+            return False
+    return True
+
+
+def _call_arguments(after: str, depth: int) -> str:
+    """The rest of a call's arguments: after, cut where the call's parenthesis closes."""
+    for index, char in enumerate(after):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth <= 0:
+                return after[:index]
+    return after
+
+
+def _writes_at(before: str, after: str, path: str) -> bool:
+    """Whether the text either side of a file name, in its own command, writes to that file."""
+    # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
+    for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
+        head = before[: brk.start()]
+        if head.count("'") % 2 == 0 and head.count('"') % 2 == 0:
+            before = before[brk.end() :]
+            break
+    if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
+        return False
     redirect = _REDIRECT_BEFORE.search(before)
-    # A line that starts with > is a quoted block, not a command that writes.
-    if redirect and before[: redirect.start()].strip():
+    # A line that starts with > is a quoted block, not a command that writes. A tee at the
+    # start of a line still writes.
+    if redirect and (
+        redirect.group(0).lstrip().startswith("tee") or before[: redirect.start()].strip()
+    ):
         return True
-    if _SED_IN_PLACE.search(before) or _OTHER_WRITE_BEFORE.search(before):
+    if _SED_IN_PLACE.search(before) or _POWERSHELL_WRITE_BEFORE.search(before):
+        return True
+    call = None
+    for call in _WRITE_CALL_BEFORE.finditer(before):
+        pass
+    if call is not None and _first_argument(before[call.end() :]):
         return True
     if _WRITE_METHOD_AFTER.search(after):
         return True
-    if _OPEN_CALL_BEFORE.search(before):
-        mode = _OPEN_WRITE_MODE.search(after)
+    opened = None
+    for opened in _OPEN_CALL_BEFORE.finditer(before):
+        pass
+    if opened is not None and _first_argument(before[opened.end() :]):
+        inside = before[opened.end() :]
+        depth = 1 + inside.count("(") - inside.count(")")
+        # The mode comes soon after the path: open(path, 'a').
+        arguments = _call_arguments(after[:120], depth)
+        mode = _OPEN_WRITE_MODE.search(arguments)
         return (mode is not None and any(c in "wax+" for c in mode.group(1))) or bool(
-            _OS_OPEN_WRITE.search(after)
+            _OS_OPEN_WRITE.search(arguments)
         )
     return False
 
@@ -4246,14 +4310,30 @@ def _file_writes(text: str, names: re.Pattern) -> list[str]:
     """One snippet for each line that writes to a file this pattern names."""
     hits: list[str] = []
     seen: set[str] = set()
+    reported_until = -1
+    hints: list[int] | None = None
     for start, end in _file_path_spans(text, names):
-        line_start = text.rfind("\n", 0, start) + 1
-        line_end = text.find("\n", end)
+        if start < reported_until:
+            continue  # this line is already reported
+        window_start = max(0, start - _WRITE_WINDOW)
+        line_start = text.rfind("\n", window_start, start) + 1 or window_start
+        window_end = min(len(text), end + _WRITE_WINDOW)
+        line_end = text.find("\n", end, window_end)
         if line_end < 0:
-            line_end = len(text)
-        if not _writes_at(text[line_start:start], text[end:line_end]):
+            line_end = window_end
+        if hints is None:
+            hints = [m.start() for m in _WRITE_HINT.finditer(text)]
+        nearest = bisect_left(hints, line_start)
+        if nearest == len(hints) or hints[nearest] >= line_end:
+            continue  # nothing on the line could write to the file
+        if not _writes_at(text[line_start:start], text[end:line_end], text[start:end]):
             continue
-        line = text[line_start:line_end].strip()
+        full_start = text.rfind("\n", 0, start) + 1
+        full_end = text.find("\n", end)
+        if full_end < 0:
+            full_end = len(text)
+        reported_until = full_end
+        line = text[full_start:full_end].strip()
         if line and line not in seen:
             seen.add(line)
             hits.append(line)

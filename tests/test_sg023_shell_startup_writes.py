@@ -72,6 +72,7 @@ def test_issue_example_authorized_keys_line_is_critical(tmp_path):
         "sed -i 's/old/new/' ~/.zshrc",
         "sed -i.bak -e 's/a/b/' ~/.bashrc",
         "sudo sed --in-place 's/a/b/' /root/.bashrc",
+        "sed -i 's/^alias ls=.*/alias ls=\"ls|less\"/' ~/.bashrc",
         "open(os.path.expanduser('~/.bashrc'), 'a').write(line)",
         "open('~/.zshrc', 'w').write(text)",
         "with open(f'{home}/.profile', 'a') as handle:",
@@ -103,6 +104,7 @@ def test_shell_startup_writes_are_flagged(tmp_path, line):
         "open('~/.ssh/authorized_keys', 'a').write(key)",
         "fs.appendFileSync(`${homedir}/.ssh/authorized_keys`, key)",
         "Path('/root/.ssh/authorized_keys').write_text(key)",
+        "tee -a ~/.ssh/authorized_keys < key.pub",
     ],
 )
 def test_authorized_keys_writes_are_flagged(tmp_path, line):
@@ -173,6 +175,14 @@ def test_longer_text_scores_from_both_findings(tmp_path):
         "Write-Host 'Your profile is at $PROFILE'",
         "sed -i 's|x|~/.bashrc|g' ~/notes.txt",
         "my.zshrc",
+        "sed -i 's#OLD#~/.bashrc#' notes.txt",
+        "sed -i 's/foo/~/.bashrc/' notes.txt",
+        "sed -i 's/a/b/' notes.txt; cat ~/.bashrc",
+        "echo x >> ~/.bashrc~",
+        "echo x >> ~/.ssh/authorized_keys~",
+        "open('/home/ada/.bashrc').read(); print('a')",
+        "fs.writeFileSync('/tmp/help.txt', 'See ~/.bashrc')",
+        "Path('/tmp/help.txt').write_text('See ~/.bashrc')",
     ],
 )
 def test_near_misses_are_not_flagged(tmp_path, text):
@@ -204,6 +214,11 @@ def test_rules_are_registered_once_with_owasp_tags():
         "~/.bashrc/" + "a" * 200_000,
         ("echo x >> ~/.bashrc\n" * 20_000),
         "tee" + " -a" * 20_000,
+        "~/.bashrc/" * 20_000,
+        "cat ~/.bashrc " * 20_000,
+        "cat ~/.ssh/authorized_keys " * 20_000,
+        "echo x >> ~/.bashrc " * 20_000,
+        "open('~/.bashrc', " * 5_000,
     ],
     ids=[
         "spaces",
@@ -214,6 +229,11 @@ def test_rules_are_registered_once_with_owasp_tags():
         "long-path",
         "many-lines",
         "repeated-tee-flag",
+        "one-token-of-names",
+        "many-reads-on-one-line",
+        "many-key-reads-on-one-line",
+        "many-writes-on-one-line",
+        "many-opens-on-one-line",
     ],
 )
 def test_long_inputs_scan_quickly(text):
