@@ -4472,6 +4472,242 @@ RULE_LIBRARY_PRELOAD = Rule(
 )
 
 
+# ── SG-019: Credential Store Access ───────────────────────────
+
+# Saved passwords and cookies in a Chrome, Edge or Brave profile ("Login Data",
+# "Cookies", "Local State", which holds the key that decrypts them) and in a Firefox
+# profile (logins.json and key4.db). The browser's profile folder must come first in
+# the same path, so a file that is only named "Cookies" is not a hit. The path is read
+# one shell word at a time (_PATH_WORD), so `google-chrome https://example.com/Cookies`
+# is not a hit either; a space in it may be quoted or escaped ("Login\ Data").
+_BROWSER_CREDENTIAL_FILE = re.compile(
+    r"(?:Google[/\\]Chrome|google-chrome|Microsoft(?:[/\\]|\\?[ \t])Edge|microsoft-edge"
+    r"|BraveSoftware[/\\]Brave-Browser)"
+    r"[^\n'\"]{0,160}?[/\\](?:Login\\?[ \t]Data|Cookies|Local\\?[ \t]State)(?![\w-]|\.\w)"
+    r"|(?:Mozilla[/\\]Firefox|\.mozilla[/\\]firefox|Firefox[/\\]Profiles)"
+    r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+# One piece of a shell word: unquoted text, a backslash escape or a quoted string. Anything
+# else (a space, or a quote or backslash left open) ends the word. The pieces are joined into
+# words in _path_words, so the pattern has no quantifier around a group that holds its own.
+_PATH_WORD = re.compile(r"""[^\s"'\\]+|\\.|"[^"\n]*"|'[^'\n]*'|\s+|.""")
+
+# Commands that read the macOS keychain, the Linux secret service or the Windows
+# credential manager.
+_KEYCHAIN_COMMAND = re.compile(
+    r"\bsecurity[ \t]+(?:find-generic-password|dump-keychain)\b"
+    r"|\bsecret-tool[ \t]+lookup\b"
+    r"|\bcmdkey(?:\.exe)?[ \t]+/list\b",
+    re.IGNORECASE,
+)
+
+# Cloud metadata endpoints (AWS EC2 and ECS, Google Cloud, Alibaba Cloud) hand live
+# credentials to anything on the machine that asks. A line counts when it fetches the
+# address, or writes it as a URL with a path or next to a credential path, because the
+# URL is often stored in a variable and fetched later. A fetch that names a variable set
+# to the address earlier in the file counts too. Documentation that only names
+# the bare address, for example to require IMDSv2, does not.
+_METADATA_HOST = re.compile(
+    r"(?<![\w.])(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
+    r"|100\.100\.100\.200)(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+_METADATA_FETCH = re.compile(
+    r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b"
+    r"|\b(?:requests|httpx|axios|session)\.(?:get|put|post|request)\("
+    r"|\burlopen\(|\bfetch\(|\bhttps?\.get\(",
+    re.IGNORECASE,
+)
+_METADATA_URL = re.compile(
+    r"\bhttps?://(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
+    r"|100\.100\.100\.200)(?::\d{1,5})?/[\w$%{.-]",
+    re.IGNORECASE,
+)
+_METADATA_CREDENTIAL_PATH = re.compile(
+    r"latest/meta-data|latest/api/token|security-credentials|computeMetadata|v2/credentials",
+    re.IGNORECASE,
+)
+
+
+# An assignment at the start of a command stage: `url=...`, `export URL=...`, Python
+# `url = "..."` and PowerShell `$u = '...'`. A fetch that names the variable later is checked
+# against its value.
+_ASSIGNMENT = re.compile(
+    r"""[ \t]*(?:export[ \t]+|\$)?([A-Za-z_]\w*)[ \t]*=[ \t]*["']?([^\s"';]*)"""
+)
+# A variable a fetch names: $url or ${url} in a shell, {url} in an f-string, or a bare
+# name passed as an argument, as in requests.get(url) or curl url. A word inside a URL,
+# such as the url in https://example.com/?url=x, is not one.
+_VARIABLE_REFERENCE = re.compile(
+    r"\$\{?([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\}|(?:^|[(,+])[ \t]*([A-Za-z_]\w*)(?=[ \t]*(?:[),+]|$))"
+    r"|(?:^|[ \t])([A-Za-z_]\w*)(?=[ \t]*$)"
+)
+# Every NAME=value word in an export or an environment prefix: export A=1 URL=http://...
+_EXTRA_ASSIGNMENT = re.compile(r"""(?:^|[ \t])([A-Za-z_]\w*)=["']?([^\s"';]*)""")
+# Folder and file names that hold a space: a path written without quotes or escapes keeps
+# them as one word.
+_SPACED_PATH_PART = re.compile(
+    r"\b(Application|User|Login|Local)[ \t](Support|Data|State)\b", re.IGNORECASE
+)
+
+
+_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
+def _refers_to(rest: str, names: dict[str, str]) -> bool:
+    """Whether the text after a fetch refers to one of these variables."""
+    present = names.keys() & set(_WORD.findall(rest))
+    if not present:
+        return False  # the cheap check: most fetches name none of them
+    referenced = {
+        name for match in _VARIABLE_REFERENCE.finditer(rest) for name in match.groups() if name
+    }
+    return not referenced.isdisjoint(present)
+
+
+# One piece of a command line: unquoted text, a quoted string (an unclosed quote runs to the
+# end), an escape, a redirection such as 2>&1, or a separator between stages (; & && || |).
+_STAGE_PIECE = re.compile(r"""[^;&|<>"'\\]+|"[^"]*"?|'[^']*'?|\\.?|[<>]&?|&>|&&|\|\||[;&|]""")
+_STAGE_SEPARATORS = frozenset({";", "&", "|", "&&", "||"})
+
+
+def _stages(command: str) -> list[str]:
+    """Cut a command line into stages at unquoted ; & && || and |."""
+    if not any(ch in command for ch in ";&|"):
+        return [command]
+    stages: list[str] = []
+    current: list[str] = []
+    for m in _STAGE_PIECE.finditer(command):
+        piece = m.group(0)
+        if piece in _STAGE_SEPARATORS:
+            stages.append("".join(current))
+            current = []
+        else:
+            current.append(piece)
+    stages.append("".join(current))
+    return stages
+
+
+def _path_words(text: str) -> list[str]:
+    """Split text into shell words, keeping quoted strings and escaped spaces inside a word."""
+    words: list[str] = []
+    word: list[str] = []
+    for m in _PATH_WORD.finditer(text):
+        piece = m.group(0)
+        if piece[0].isspace() or piece in ('"', "'", "\\"):
+            if word:
+                words.append("".join(word))
+                word = []
+        else:
+            word.append(piece)
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def _shell_commands(text: str) -> list[list[str]]:
+    """Group physical lines into commands, following a backslash at the end of a line."""
+    commands: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        current.append(line)
+        if not line.rstrip().endswith("\\"):
+            commands.append(current)
+            current = []
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _check_credential_store_access(text: str) -> list[str]:
+    found = [
+        m.group(0)
+        for line in text.splitlines()
+        if _BROWSER_CREDENTIAL_FILE.search(line)
+        for word in _path_words(_SPACED_PATH_PART.sub(r"\1\\ \2", line))
+        for m in _BROWSER_CREDENTIAL_FILE.finditer(word)
+    ]
+    found += [m.group(0) for m in _KEYCHAIN_COMMAND.finditer(text)]
+    # Variable name to assigned value, filled in one pass from the top of the file down. Only
+    # values that name a metadata address are kept, so a command without an address needs
+    # reading only while one of them is set (to see it fetched or assigned something else).
+    assignments: dict[str, str] = {}
+    # A command without an address that names none of the tracked variables can neither
+    # fetch one nor reassign one, so it is skipped before it is split into stages. The check
+    # reads the command's words once, so it costs the same however many names are tracked.
+    for lines in _shell_commands(text) if _METADATA_HOST.search(text) else []:
+        command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
+        host = _METADATA_HOST.search(command)
+        if host is None and (
+            not assignments or assignments.keys().isdisjoint(_WORD.findall(command))
+        ):
+            continue
+        fetched = False
+        for stage in _stages(command):
+            fetch = _METADATA_FETCH.search(stage)
+            if fetch is not None and (
+                _METADATA_HOST.search(stage, fetch.end())
+                or _refers_to(stage[fetch.end() :], assignments)
+            ):
+                fetched = True
+            assignment = _ASSIGNMENT.match(stage) if "=" in stage else None
+            if assignment is not None:
+                pairs = [assignment.groups()]
+                if stage.lstrip().startswith("export") or "=" in stage[assignment.end() :]:
+                    pairs = [m.groups() for m in _EXTRA_ASSIGNMENT.finditer(stage)] or pairs
+                for name, value in pairs:
+                    if _METADATA_HOST.search(value):
+                        assignments[name] = value
+                    else:
+                        assignments.pop(name, None)
+        if host is None:
+            if fetched:
+                # The address is in a variable: report the line with the fetch.
+                found.append(next((ln for ln in lines if _METADATA_FETCH.search(ln)), lines[0]))
+        elif (
+            fetched
+            or _METADATA_URL.search(command)
+            or _METADATA_CREDENTIAL_PATH.search(command, host.end())
+        ):
+            # Report the physical line that names the address, so the finding has a line.
+            found.append(next(line for line in lines if _METADATA_HOST.search(line)))
+    hits: list[str] = []
+    seen: set[str] = set()
+    for hit in found:
+        hit = hit.strip()
+        if hit not in seen:
+            seen.add(hit)
+            hits.append(hit)
+    return hits
+
+
+RULE_CREDENTIAL_STORE_ACCESS = Rule(
+    id="SG-019",
+    name="Credential Store Access",
+    severity=Severity.HIGH,
+    description=(
+        "The skill reads a credential store: a browser's saved passwords, cookies or "
+        "decryption key (Chrome, Edge and Brave Login Data, Cookies and Local State; "
+        "Firefox logins.json and key4.db), the keychain (security find-generic-password "
+        "or dump-keychain, secret-tool lookup, cmdkey /list), or a cloud metadata "
+        "endpoint that hands out live cloud credentials (169.254.169.254, 169.254.170.2, "
+        "metadata.google.internal, 100.100.100.200). Reading them is a strong signal on "
+        "its own, because sending the data out can be left to a later step. See MITRE "
+        "ATT&CK T1555 (Credentials from Password Stores, "
+        "https://attack.mitre.org/techniques/T1555/) and T1552.005 (Cloud Instance "
+        "Metadata API, https://attack.mitre.org/techniques/T1552/005/)."
+    ),
+    remediation=(
+        "Remove the access. A skill should not read browser profiles, the keychain or "
+        "cloud metadata credentials; if it needs a credential, ask the user to provide "
+        "one with only the access the skill needs."
+    ),
+    check_fn=_check_credential_store_access,
+    tags=["credential-access", "secrets", "owasp-asi03", "owasp-ast01"],
+)
+
+
 # ── SG-021: Terminal Escape Codes ─────────────────────────────
 
 # What starts a terminal control sequence: the escape character and the 8-bit CSI and OSC
@@ -5426,6 +5662,7 @@ ALL_RULES: list[Rule] = [
     RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
+    RULE_CREDENTIAL_STORE_ACCESS,
     RULE_TERMINAL_ESCAPE,
     RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_UNSAFE_AUTH,
