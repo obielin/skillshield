@@ -28,6 +28,23 @@ A JSON file counts as a listing only when it also carries a sign that it comes f
 top-level `serverInfo` or `jsonrpc`, or a tool with an `inputSchema`. A file such as
 `{"tools": [{"name": "eslint"}]}` is ordinary JSON and is scanned as plain text.
 
+Server instructions, prompts and resources are read the same way. A saved `initialize`
+reply, a `prompts/list` reply, a `prompts/get` reply that carries `messages`, and a
+`resources/list` or `resources/templates/list` reply count as listings under that same
+sign. A file such as `{"prompts": [{"name": "review"}]}` is ordinary JSON.
+
+Each string the model sees is decoded and scanned on its own, with the same text rules as
+a tool description: the server `instructions`; a prompt's name, description, argument
+descriptions and any message text; a resource or template's name, description and URI.
+A finding names that place, for example `[instructions]` or `[prompt 'review']`, and
+points at its line. Text hidden behind JSON escapes is found, including an escaped
+zero-width character. Instructions such as "Use list_issues before create_issue." are
+not an override.
+
+A server that declares `sampling` or `elicitation` and also has a tool that touches files
+or the network is LOW (SG-107). The capability on its own, or next to a tool that does
+not touch files or the network, is not.
+
 For example, save this read-only documentation server to `docs-server.json`. Its schema
 declares that the `path` parameter only accepts Markdown pages in `docs/`. That is what the
 server says it accepts, not proof of what it serves, but it gives the agent no reason to ask for other files:
