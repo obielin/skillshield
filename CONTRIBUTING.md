@@ -132,9 +132,11 @@ A PR that breaks these rules will be asked to change the samples before review c
 
 **Keep your branch up to date.** Pull requests are merged often, so yours may go into conflict with `main`. Merge `main` into your branch, or rebase on it, and push.
 
-**A maintainer may make small fixes for you.** With "Allow edits by maintainers" turned on (the default), a maintainer may push small, mechanical changes to your branch to get it merged sooner: resolving a conflict, running the formatter, loosening a timing limit for slower CI machines, or taking out a change that belongs in its own issue. They will not change your approach without asking, and the pull request, its commits and the merged badge stay yours.
+**Leave "Allow edits by maintainers" turned on.** It's the checkbox under the description when you open a pull request, and it's on by default. New rules change the same tables and counts in the README and docs, so a pull request often goes into conflict as soon as another one is merged. With the setting on, a maintainer can fix that on your branch, and your pull request can be merged the same day. With it off, it has to wait for you. If your fork belongs to an organisation, GitHub doesn't offer the setting: say so in the description.
 
-**If you go quiet,** a maintainer will check in after about 10 days. After 30 days with no reply, the pull request may be closed with thanks, as described in [Adopting an abandoned pull request](#adopting-an-abandoned-pull-request). You can pick it up again at any time.
+**A maintainer may make small fixes for you.** With the setting on, a maintainer may push small, mechanical changes to your branch to get it merged sooner: resolving a conflict, running the formatter, loosening a timing limit for slower CI machines, or taking out a change that belongs in its own issue. They will not change your approach without asking, and the pull request, its commits and the merged badge stay yours.
+
+**If you go quiet,** a maintainer will check in after about a week. After 2 weeks with no reply to a review, the pull request may be taken over, as described in [Adopting an abandoned pull request](#adopting-an-abandoned-pull-request). You keep the credit, and you can pick it up again at any time before it is merged.
 
 ## Claiming an issue
 
@@ -157,7 +159,7 @@ If you spot a problem in someone else's PR, say so in a review comment. If a PR 
 
 ## Adopting an abandoned pull request
 
-If a PR has had a review and no reply from its author for 30 days, a maintainer may close it with thanks and open an issue labelled `adoptable` that links to the branch and lists what is left.
+If a PR has had a review and no reply from its author for 2 weeks, a maintainer may close it with thanks and open an issue labelled `adoptable` that links to the branch and lists what is left. A maintainer may also finish it: merge the author's commits as they are, together with the fixes the review asked for, so the original pull request shows as merged under the author's name, and open issues for anything still left.
 
 To adopt it, open a new PR that keeps the original commits, so git keeps the author's credit, or add a `Co-authored-by:` trailer for them. The original author can reclaim the work at any point before the new PR is merged.
 

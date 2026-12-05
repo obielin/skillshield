@@ -20,6 +20,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- CONTRIBUTING.md asks contributors to leave "Allow edits by maintainers" on, so a maintainer can fix conflicts on their branch, and the pull request template has a checkbox for it. A reviewed pull request with no reply for 2 weeks, down from 30 days, may now be taken over or finished by a maintainer, with the author's commits and credit kept, and pull requests are marked stale after 2 weeks.
 - Every rule is timed against four hostile inputs (100,000 blank lines, 1 MB of spaces, 1 MB of one repeated word and a 500 KB line with no spaces), on text and, for MCP listing rules, on a parsed listing. Each must finish in under a second, so a slow pattern fails CI (#69, by @s1reyash).
 - CI tests on Python 3.13 and 3.14 as well as 3.10 to 3.12, and the package metadata lists 3.13 and 3.14 as supported (#109, by @Noblesse013).
 - SG-008, SG-013, SG-001's Chinese, Japanese and Korean checks, and the hidden-text pass before every rule skip their line-by-line walks when the text cannot match. On 4 MB benchmark files SG-008 is about 35–40% faster, SG-013 about 60% faster, and a full scan 7–10% faster, with the same findings (#144, by @cardtable).
