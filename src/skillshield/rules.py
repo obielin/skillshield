@@ -4871,8 +4871,12 @@ _NET_TOUCH_WORDS = frozenset(
 )
 _TOUCH_FILE = re.compile(r"\b(?:files?|director(?:y|ies)|folders?|filesystem)\b", re.IGNORECASE)
 _TOUCH_NET = re.compile(
-    r"https?://|\b(?:https?|urls?|endpoints?|webhooks?|network)\b", re.IGNORECASE
+    r"https?://|\b(?:https?|urls?|endpoints?|webhooks?|network|fetch(?:es)?|downloads?|uploads?)\b",
+    re.IGNORECASE,
 )
+# A denial covers its own sentence or clause only: "Does not cache results. Reads files."
+# still reads files.
+_CLAUSE_END = re.compile(r"[.!?;]")
 _TOUCH_DENIAL = re.compile(
     r"\b(?:not|never|no|without|cannot|can't|don't|doesn't)\b", re.IGNORECASE
 )
@@ -4894,6 +4898,9 @@ def _schema_touch(tool: McpTool) -> str | None:
 def _undenied_touch(text: str, pattern: re.Pattern[str]) -> str | None:
     for match in pattern.finditer(text):
         window = text[max(0, match.start() - 48) : match.start()]
+        ends = [end.end() for end in _CLAUSE_END.finditer(window)]
+        if ends:
+            window = window[ends[-1] :]
         if _TOUCH_DENIAL.search(window):
             continue
         return match.group(0)

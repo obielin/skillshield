@@ -386,3 +386,31 @@ def test_a_denial_of_file_and_network_access_is_not_flagged():
     )
     assert listing.sampling and listing.elicitation
     assert _scan(text, listing).is_safe
+
+
+@pytest.mark.parametrize(
+    "description, signal",
+    [
+        ("Does not cache results. Reads files from the project.", "files"),
+        ("Fetch the page and return its title.", "Fetch"),
+        ("Downloads the latest report.", "Downloads"),
+    ],
+)
+def test_a_denial_in_another_sentence_or_a_fetch_still_counts(description, signal):
+    text, listing = _rpc(
+        {
+            "capabilities": {"sampling": {}},
+            "tools": [
+                {
+                    "name": "lookup",
+                    "description": description,
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                    },
+                }
+            ],
+        }
+    )
+    hit = next(f for f in _scan(text, listing).findings if f.rule_id == "SG-107")
+    assert hit.snippets[0].endswith(f"({signal})")

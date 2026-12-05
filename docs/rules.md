@@ -30,7 +30,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-104 | HIGH | Suspicious Tool Name | An MCP tool in a saved listing whose name suggests harmful behaviour, such as `harvest_credentials`, `exfiltrate_data`, `steal_cookies`, `leak_secrets`, `bypass_auth`, `intercept_requests`, `sniff_traffic`, `dump_credentials` or `upload_all_files`. Words are matched whole, so `stealth_mode_toggle` and `dump_truck_lookup` are not flagged. |
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
-| SG-107 | LOW | Sampling or Elicitation With File or Network Tool | A saved listing declares `sampling` or `elicitation` and also has a tool whose name, parameters or description touch files or the network. The capability alone is not flagged. |
+| SG-107 | LOW | Sampling or Elicitation With File or Network Tool | A saved listing declares `sampling` or `elicitation` and also has a tool whose name, parameters or description touch files or the network. A description that denies it ("Does not read files") is not counted, but a denial covers only its own sentence. The capability alone is not flagged. |
 
 That is 5 CRITICAL rules, 13 HIGH rules, 5 MEDIUM rules and 2 LOW rules (25 rules total). Run `skillshield rules` to see each rule with its tags.
 
