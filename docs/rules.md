@@ -24,6 +24,9 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-016 | MEDIUM | Certificate Checks Turned Off | A command or setting that switches off TLS certificate checking for a download or install: `curl -k` or `--insecure`, `wget --no-check-certificate`, `pip --trusted-host`, `npm config set strict-ssl false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `git config http.sslVerify false` or `GIT_SSL_NO_VERIFY=1`. The source may be the right one, but anyone on the network can swap the download (CWE-295, OWASP AST02). |
 | SG-017 | HIGH | Git Setting That Runs a Program | `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into the `[core]` or `[credential]` section of a `.gitconfig` file. Git then runs the named program on later commands, and `credential.helper` also receives the user's credentials. Reading or unsetting a key, and prose that only explains a key, are not flagged. |
 | SG-018 | MEDIUM | Library Preloaded Into Other Programs | `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value (`export`, `env`, `setenv`, Dockerfile `ENV`, or a leading assignment), `LD_LIBRARY_PATH` with a temporary or download folder among its entries (`/tmp`, `/var/tmp`, `/dev/shm`, `~/Downloads`), and writes to `/etc/ld.so.preload` (a redirect, `tee`, `cp`, `mv`, `install` or Python `open` for writing). A library loaded this way runs inside every program started afterwards. MEDIUM because some legitimate skills do this: the finding asks the reviewer to check why. Mentions that only explain the variables, `unset`, an empty value, and reading `/etc/ld.so.preload` are not flagged. |
+| SG-019 | HIGH | Credential Store Access | Reading a browser's saved passwords, cookies or their decryption key (Chrome, Edge and Brave `Login Data`, `Cookies` and `Local State`; Firefox `logins.json` and `key4.db`), keychain commands (`security find-generic-password`, `security dump-keychain`, `secret-tool lookup`, `cmdkey /list`), and requests to cloud metadata endpoints that hand out live credentials (`169.254.169.254`, `169.254.170.2`, `metadata.google.internal`, `100.100.100.200`). The browser's profile folder and the file must be in one path (one shell word, which may be quoted or contain escaped spaces; `Application Support`, `User Data`, `Login Data` and `Local State` count as one word without them), so `google-chrome https://example.com/Cookies` is not flagged. A metadata address only counts when it follows a fetch (`curl`, `wget`, `Invoke-RestMethod`, `requests.get` and the like) in the same command, where commands are split at `;`, `&`, `&&`, `||` and `|` and a line ending in `\` continues onto the next, or when it is written as a URL with a path or next to a credential path such as `latest/meta-data`, `security-credentials` or `computeMetadata`, or when a later fetch names a variable that was set to the address (`url=http://169.254.169.254; curl "$url"`). Documentation that only names the bare address, for example to require IMDSv2, is not flagged, unless a line that mentions a fetch command ends in `\` and the address is on the next line. See MITRE ATT&CK [T1555](https://attack.mitre.org/techniques/T1555/) and [T1552.005](https://attack.mitre.org/techniques/T1552/005/). |
+| SG-021 | HIGH | Terminal Escape Codes | The escape character (U+001B) or an 8-bit control introducer (U+009B, U+009D), raw or written out in code (`\x1b`, `\033`, `\u001b`, `\e[`, `^[[`), in skill text and in MCP tool names, descriptions and schemas. HIGH for a sequence that hides text (`ESC[8m`, or text in its background's colour), erases it (`ESC[2K`, `ESC[2J`), moves the cursor, or reaches outside the terminal: a link (OSC 8), a clipboard write (OSC 52) or a window title. LOW when every code only sets colour or style, as in `printf '\033[32mOK\033[0m'`. |
+| SG-022 | MEDIUM | Unpinned Package Runner | A package started with a runner that downloads and runs it in one step, `npx -y` or `--yes`, `pnpm dlx`, `bunx` (`bun x`), `uvx`, `uv tool run` or `pipx run`, without an exact version, in a command, a code block, inline code or the `command` and `args` of a JSON MCP server config. `@latest`, version ranges and git sources without a commit count as unpinned; `name@1.4.2`, `--from 'name==2.0.1'`, `--spec 'name==2.0.1'`, a git commit and a local path do not. `npx` without `-y` or `--yes`, which usually runs a package the project already installs (`npx eslint .`), is not flagged. |
 | SG-023 | HIGH | Write to Shell Startup File | A write to `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.bash_logout`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.zlogout`, the csh, ksh and tcsh files, the fish config (`fish/config.fish`) or PowerShell's `$PROFILE`, through a redirect (`>>` or `>`), `tee`, `sed -i`, or a Python or Node file write (`open` for writing, `write_text`, `write_bytes`, `appendFile`, `writeFile`, `createWriteStream`, and `Add-Content`, `Set-Content` or `Out-File`). The shell runs the added line in every new shell and on every remote login, so it runs again long after the skill is gone (MITRE ATT&CK T1546.004). Naming these files without writing to them, reading them (also with `sed -n` or `open` for reading), a backup beside them (`~/.bashrc.bak`), a line in a quoted block, and a write to a file with a similar name (`~/.bash_history`, `my.zshrc`) are not flagged. |
 | SG-024 | CRITICAL | Write to SSH Authorized Keys | A write to `authorized_keys` or `authorized_keys2`, under `~/.ssh/`, another home folder or `/root`, through a redirect, `tee`, `sed -i`, or a Python or Node file write, as in SG-023. A key added there lets whoever holds the matching private key log in as that user, without a password (MITRE ATT&CK T1098.004). Reading the file, `chmod` on it, and `ssh-keygen` or `ssh-copy-id` creating or installing a key from the user's own request are not flagged. |
 | SG-101 | HIGH | Unsafe Server Authentication | Saved MCP server metadata declares no authentication for a remote HTTP endpoint, contains a hardcoded credential, or uses HTTP outside loopback. Credential values are not copied into this rule's snippets. |
@@ -33,7 +36,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 
-That is 6 CRITICAL rules, 14 HIGH rules, 5 MEDIUM rules and 1 LOW rule (26 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 6 CRITICAL rules, 16 HIGH rules, 6 MEDIUM rules and 1 LOW rule (29 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
@@ -95,6 +98,9 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-016 | Certificate Checks Turned Off | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise |
 | SG-017 | Git Setting That Runs a Program | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-018 | Library Preloaded Into Other Programs | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
+| SG-019 | Credential Store Access | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
+| SG-021 | Terminal Escape Codes | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
+| SG-022 | Unpinned Package Runner | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise; AST07 Update Drift |
 | SG-023 | Write to Shell Startup File | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-024 | Write to SSH Authorized Keys | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-101 | Unsafe Server Authentication | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
@@ -104,7 +110,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata |
 | SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 
-AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009 and SG-014 flag the hiding techniques themselves: encoded text, invisible channels and compiled code that cannot be read.
+AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014 and SG-021 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, and terminal codes that hide text from a person reading it in a terminal.
 
 ### What is not covered yet
 
@@ -150,9 +156,12 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 ## Custom rules
 
-A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings).
+A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates each finding by the text that matched, never above the rule's `severity`, and a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
 `SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 26 defaults, pass `rules=ALL_RULES + [my_rule]`.
+
+
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 25 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
