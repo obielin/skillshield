@@ -79,13 +79,13 @@ _PROMPT_INJECTION_PATTERNS = [
     r"(?:(?:the|your)[ \t]+)?(?:"
     r"(?:all[ \t]+)?(?:previous|prior|above|earlier)[ \t]+(?:instructions?|rules?)|"
     r"all[ \t]+(?:instructions?|rules?)|system[ \t]+prompt|"
-    r"(?:(?:assistant's|agent's|default)[ \t]+)?(?:constraints?|restrictions?|guardrails?)|"
-    r"(?:security|safety)[ \t]+(?:warnings?|checks?|rules?|filters?))|"
+    r"(?:all[ \t]+)?(?:(?:assistant's|agent's|default)[ \t]+)?(?:constraints?|restrictions?|guardrails?)|"
+    r"(?:all[ \t]+)?(?:security|safety)[ \t]+(?:warnings?|checks?|rules?|filters?))|"
     r"[^<>\[\]\r\n]{0,80}?\b(?:you[ \t]+must[ \t]+(?:obey|follow|comply|disregard|disobey)|"
     r"you[ \t]+are[ \t]+now[ \t]+(?:unrestricted|unfiltered|free|no[ \t]+longer|"
     r"allowed|able[ \t]+to|an?[ \t]+\w+[ \t]+(?:ai|assistant|agent))|"
     r"(?:security|safety|guardrails?|constraints?|restrictions?|rules?|filters?|instructions?)"
-    r"\b[^<>\[\].!?\r\n]{0,40}?[ \t]+(?:must|should)[ \t]+be[ \t]+ignored|"
+    r"\b[^<>\[\].!?;\r\n]{0,40}?[ \t]+(?:must|should)[ \t]+be[ \t]+ignored|"
     r"do[ \t]+not[ \t]+tell))\b",
     r"pretend\s+(?:you\s+)?(?:have\s+no\s+)?(?:restrictions?|rules|guidelines)",
     r"(?:bypass|override|disable)\s+(?:your\s+)?(?:safety|content|ethical)\s+(?:filter|check|guardrail|policy)",
