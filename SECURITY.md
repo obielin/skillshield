@@ -11,7 +11,7 @@ Report it privately through GitHub: go to the [Security tab](https://github.com/
 3. the impact;
 4. a suggested fix, if you have one.
 
-You will get a reply within 7 days. We will agree a fix and a disclosure date with you before anything is made public.
+You will get a reply within 72 hours. We will agree a fix and a disclosure date with you before anything is made public.
 
 ## What counts as a vulnerability
 
