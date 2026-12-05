@@ -192,6 +192,12 @@ def _risk_level(score: float, findings: list[Finding]) -> str:
     return level
 
 
+def _highest(*severities: Severity | None) -> Severity | None:
+    """The most severe of the severities given, leaving out None."""
+    given = [severity for severity in severities if severity is not None]
+    return max(given, key=_SEVERITY_WEIGHTS.__getitem__) if given else None
+
+
 # The checks that shorten a match cut it at 80 characters and add "...".
 _CUT_SHORT_LENGTH = 80 + len("...")
 
@@ -451,6 +457,7 @@ class SkillScanner:
             except Exception:
                 hits = []
             found_decoded: list[tuple[str, int]] = []
+            matched_payloads: list[str] = []
             if rule.id != "SG-008":
                 for payload, payload_line in decoded:
                     try:
@@ -458,6 +465,8 @@ class SkillScanner:
                     except Exception:
                         found = []
                     found_decoded.extend((snippet, payload_line) for snippet in found)
+                    if found:
+                        matched_payloads.append(payload)
             if not snippets and not found_hidden and not found_decoded and not hits:
                 continue
             # Pattern hits can span lines or repeat, so a pattern rule reports the line of each
@@ -472,6 +481,11 @@ class SkillScanner:
                 line_numbers.update(lineno for lineno, _ in unicode_matches)
             elif not snippets:
                 line_numbers = set()
+            elif rule.line_fn is not None:
+                try:
+                    line_numbers = set(rule.line_fn(text))
+                except Exception:
+                    line_numbers = set(_find_all_line_numbers(text, snippets))
             elif rule.pattern is not None:
                 line_numbers = set(_pattern_line_numbers(text, rule.pattern))
             else:
@@ -486,10 +500,26 @@ class SkillScanner:
             # A listing finding reports the line where its tool starts.
             line_numbers.update(tool.line for tool, _ in hits)
             line_numbers = sorted(n for n in line_numbers if n >= 1)
+            # A rule that rates each finding does so by the text that matched, never by a
+            # snippet, which the skill wrote.
+            # If it cannot, the finding keeps the rule's own severity.
+            rated = None
+            if rule.severity_fn is not None:
+                matched = ([text] if snippets else []) + ([hidden] if found_hidden else [])
+                try:
+                    rated = _highest(
+                        *(rule.severity_fn(part) for part in matched + matched_payloads)
+                    )
+                except Exception:
+                    rated = None
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
-            findings.append(Finding(rule=rule, snippets=snippets, line_numbers=line_numbers))
+            findings.append(
+                Finding(
+                    rule=rule, snippets=snippets, line_numbers=line_numbers, rated_severity=rated
+                )
+            )
 
         if listing is not None:
             # JSON strings have already been decoded by the listing parser. Scan fields
@@ -507,6 +537,7 @@ class SkillScanner:
             for tool in listing.tools:
                 values = [tool.name, tool.description, tool.input_schema]
                 tool_hits: dict[str, tuple[Rule, list[str]]] = {}
+                tool_rated: dict[str, Severity | None] = {}
                 while values:
                     value = values.pop()
                     if isinstance(value, dict):
@@ -527,17 +558,27 @@ class SkillScanner:
                         for hit in field_result.findings:
                             _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
                             snippets.extend(s for s in hit.snippets if s not in snippets)
+                            if hit.rated_severity is not None:
+                                tool_rated[hit.rule_id] = _highest(
+                                    tool_rated.get(hit.rule_id), hit.rated_severity
+                                )
                 for rule_id, (rule, snippets) in tool_hits.items():
                     finding = by_rule.get(rule_id)
                     if finding is None:
                         finding = Finding(rule=rule, snippets=[], line_numbers=[])
                         findings.append(finding)
                         by_rule[rule_id] = finding
+                    if rule_id in tool_rated:
+                        finding.rated_severity = _highest(
+                            finding.rated_severity, tool_rated[rule_id]
+                        )
                     # Prefer the tool-labelled version of evidence also found in raw JSON.
                     finding.snippets = [s for s in finding.snippets if s not in snippets]
                     finding.snippets.extend(f"[tool {tool.name!r}] {s}" for s in snippets)
                     finding.line_numbers = sorted(set(finding.line_numbers) | {tool.line})
 
+        # A rated finding can fall below the severity asked for, though its rule does not.
+        findings = [f for f in findings if not self._below_min_severity(f.severity)]
         score = _compute_risk_score(findings)
         level = _risk_level(score, findings)
 

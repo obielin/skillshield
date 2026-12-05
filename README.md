@@ -146,6 +146,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-016 | MEDIUM | Certificate Checks Turned Off |
 | SG-017 | HIGH | Git Setting That Runs a Program |
 | SG-018 | MEDIUM | Library Preloaded Into Other Programs |
+| SG-021 | HIGH | Terminal Escape Codes |
 | SG-101 | HIGH | Unsafe Server Authentication |
 | SG-102 | HIGH | Over-broad Tool Permissions |
 | SG-103 | HIGH | Unrestricted Path Parameter |
@@ -153,7 +154,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-105 | MEDIUM | Tool with No Description or Input Schema |
 | SG-106 | LOW | Excessive Tool Count |
 
-SG-001 to SG-018 read skill files of any kind. SG-101 to SG-106 check the structure of a saved MCP tool listing.
+SG-001 to SG-018 and SG-021 read skill files of any kind. SG-101 to SG-106 check the structure of a saved MCP tool listing.
 
 ## Documentation
 

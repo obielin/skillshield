@@ -38,6 +38,12 @@ class Rule:
     pattern: re.Pattern | None = None
     check_fn: Callable[[str], list[str]] | None = None
     tags: list[str] = field(default_factory=list)
+    # A rule whose snippets are not the text as written (control characters shown escaped,
+    # say) gives the lines of its matches here, read from the text and never from a snippet.
+    line_fn: Callable[[str], list[int]] | None = None
+    # A rule whose findings are not all as severe as the rule rates each one here, by the
+    # text that matched. It never rates a finding above the rule's own severity.
+    severity_fn: Callable[[str], Severity] | None = None
     # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
     # reports the line where each tool starts. It only runs on files that are listings.
     listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
@@ -4142,6 +4148,184 @@ RULE_LIBRARY_PRELOAD = Rule(
 )
 
 
+# ── SG-021: Terminal Escape Codes ─────────────────────────────
+
+# What starts a terminal control sequence: the escape character and the 8-bit CSI and OSC
+# introducers (U+009B, U+009D), raw or as code writes them out. `\e` and `^[` mean other
+# things too (`^[` begins many regular expressions), so they are only taken before `[` or `]`
+# and only count with a whole sequence after them.
+_TERMINAL_INTRODUCER_RE = re.compile(
+    r"(?P<raw>[\x1b\x9b\x9d])"
+    r"|(?P<esc>\\x1[bB]|\\u001[bB]|\\u\{0*1[bB]\}|\\033)"
+    r"|(?P<alias>\\e(?=[\[\]])|\^\[(?=[\[\]]))"
+    r"|(?P<csi>\\x9[bB]|\\u009[bB])"
+    r"|(?P<osc>\\x9[dD]|\\u009[dD])"
+)
+_RAW_INTRODUCER_KIND = {"\x1b": "esc", "\x9b": "csi", "\x9d": "osc"}
+# The rest of a control sequence: parameters, intermediate bytes and the final byte that says
+# what it does. Written out in code, a parameter can be a placeholder such as `%d`, `{}` or
+# `${color}`, and only a letter ends the sequence, so `^[[:space:]]` is not read as one.
+_RAW_CSI_RE = re.compile(r"(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])")
+_WRITTEN_CSI_RE = re.compile(
+    r"(?P<params>(?:[0-9;?]|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}|\$\{?\w{1,24}\}?)*)"
+    r"(?P<final>[@A-Za-z`])"
+)
+# An OSC string written out starts with its number, as in `\x1b]52;` (the clipboard) or
+# `\x1b]8;` (a link), so `[^\x1b]` in a pattern is not read as one.
+_WRITTEN_OSC_RE = re.compile(r"\d{1,4};")
+
+
+def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
+    """Apply a colour or style sequence to a line's [text, background] colours, and say
+    whether it hides the text: it conceals it (8), or text and background end up one colour.
+
+    A placeholder or a number too long for a colour stands for a colour that is not known.
+    """
+    codes = [
+        int(part) if part.isdigit() and len(part) <= 3 else None
+        for part in re.split(r"[;:]", params)
+        if part
+    ]
+    i = 0
+    while i < len(codes):
+        code = codes[i]
+        if code == 8:
+            return True
+        if code == 0:
+            colours[:] = [None, None]
+        elif code is not None and (30 <= code <= 37 or 90 <= code <= 97):
+            colours[0] = (code % 10 + (8 if code >= 90 else 0),)
+        elif code is not None and (40 <= code <= 47 or 100 <= code <= 107):
+            colours[1] = (code % 10 + (8 if code >= 100 else 0),)
+        elif code == 39:
+            colours[0] = None
+        elif code == 49:
+            colours[1] = None
+        elif code in (38, 48):
+            # 38;5;n picks colour n of 256 and 38;2;r;g;b a colour by value; 48 does the same
+            # for the background.
+            size = {5: 1, 2: 3}.get(codes[i + 1] if i + 1 < len(codes) else None, 0)
+            value = tuple(codes[i + 2 : i + 2 + size])
+            known = size and len(value) == size and None not in value
+            colours[0 if code == 38 else 1] = value if known else None
+            i += 1 + size
+        i += 1
+    return colours[0] is not None and colours[0] == colours[1]
+
+
+def _terminal_sequence_level(
+    line: str, intro: re.Match[str], colours: list[tuple[int, ...] | None]
+) -> Severity | None:
+    """How severe one escape sequence is, or None when the text only looks like one."""
+    raw = intro.lastgroup == "raw"
+    kind = _RAW_INTRODUCER_KIND[intro[0]] if raw else intro.lastgroup
+    pos = intro.end()
+    if kind in ("esc", "alias"):
+        following = line[pos : pos + 1]
+        if following in ("[", "]"):
+            kind, pos = ("csi" if following == "[" else "osc"), pos + 1
+        elif raw and line.startswith("(B", pos):
+            # Back to the usual character set, as `tput sgr0` writes before a colour reset.
+            return Severity.LOW
+        elif following and following.isascii() and (following.isalnum() or following in "^_"):
+            # A reset, a cursor saved or restored, or a string the terminal acts on.
+            return Severity.HIGH
+        elif raw:
+            return Severity.HIGH
+    if kind == "osc":
+        if raw or _WRITTEN_OSC_RE.match(line, pos):
+            # A link, a clipboard write, a window title or a colour palette change.
+            return Severity.HIGH
+    elif kind == "csi":
+        body = (_RAW_CSI_RE if raw else _WRITTEN_CSI_RE).match(line, pos)
+        if body is not None:
+            if body["final"] == "m" and not _sgr_hides_text(body["params"], colours):
+                return Severity.LOW
+            return Severity.HIGH
+        if raw:
+            return Severity.HIGH
+    # The escape character written out with no sequence after it is only named, as in a
+    # pattern that removes colour codes.
+    return Severity.LOW if intro.lastgroup == "esc" else None
+
+
+def _terminal_escape_hits(text: str) -> list[tuple[int, Severity, str]]:
+    """The line, severity and snippet of each line with a terminal escape sequence in it.
+
+    A line is as severe as its worst sequence. Its snippet starts just before that sequence,
+    with control characters shown escaped, so printing a finding cannot run them.
+    """
+    if not _TERMINAL_INTRODUCER_RE.search(text):
+        return []
+    hits: list[tuple[int, Severity, str]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        worst: Severity | None = None
+        at = 0
+        colours: list[tuple[int, ...] | None] = [None, None]
+        for intro in _TERMINAL_INTRODUCER_RE.finditer(line):
+            level = _terminal_sequence_level(line, intro, colours)
+            if level is Severity.HIGH:
+                worst, at = level, intro.start()
+                break
+            if level is not None and worst is None:
+                worst, at = level, intro.start()
+        if worst is None:
+            continue
+        start = max(0, at - 20)
+        snippet = _escape_control_characters(line[start : start + 80])
+        if start:
+            snippet = "..." + snippet
+        if start + 80 < len(line):
+            snippet += "..."
+        hits.append((lineno, worst, snippet))
+    return hits
+
+
+def _check_terminal_escapes(text: str) -> list[str]:
+    """One snippet for each line with a terminal escape sequence in it."""
+    return [snippet for _, _, snippet in _terminal_escape_hits(text)]
+
+
+def _terminal_escape_lines(text: str) -> list[int]:
+    """The lines with a terminal escape sequence in them."""
+    return [lineno for lineno, _, _ in _terminal_escape_hits(text)]
+
+
+def _terminal_escape_severity(text: str) -> Severity:
+    """HIGH when a sequence hides, erases or moves text or reaches outside the terminal; LOW
+    when each one only sets colour or style, or the escape character is only named."""
+    levels = {level for _, level, _ in _terminal_escape_hits(text)}
+    return Severity.HIGH if Severity.HIGH in levels else Severity.LOW
+
+
+RULE_TERMINAL_ESCAPE = Rule(
+    id="SG-021",
+    name="Terminal Escape Codes",
+    severity=Severity.HIGH,
+    description=(
+        "The skill or a tool in a listing holds terminal escape codes: the escape character "
+        "(U+001B) or an 8-bit control introducer (U+009B, U+009D), raw or written out as "
+        "\\x1b, \\033, \\u001b, \\e[ or ^[[. Printed in a terminal, some of them hide text "
+        "(ESC[8m), erase it (ESC[2K, ESC[2J), move the cursor to write over it, write to the "
+        "clipboard (OSC 52) or show a link that opens somewhere else (OSC 8), so a person "
+        "reviewing a skill or a tool sees something other than what the model reads (Trail "
+        "of Bits, Deceiving users with ANSI terminal codes in MCP, April 2025; CWE-150). "
+        "Those are HIGH, as is text drawn in the colour of its own background; codes that "
+        "only set colour or style are LOW."
+    ),
+    remediation=(
+        "Remove escape codes from skill text and from tool names, descriptions and schemas; a "
+        "model does not need them. A script that prints coloured output can keep its colour "
+        "and bold codes, but should not hide, erase or move text, or write to the clipboard "
+        "or the window title."
+    ),
+    check_fn=_check_terminal_escapes,
+    line_fn=_terminal_escape_lines,
+    severity_fn=_terminal_escape_severity,
+    tags=["terminal-escape", "obfuscation", "evasion", "owasp-asi01", "owasp-ast08"],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -4879,6 +5063,7 @@ ALL_RULES: list[Rule] = [
     RULE_TLS_VERIFICATION_OFF,
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
+    RULE_TERMINAL_ESCAPE,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
