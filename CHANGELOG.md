@@ -22,6 +22,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- SG-001 flags fake authority tags paired with override instructions, developer/debug/god-mode framing and claims that security warnings or checks are tests or should be ignored, while leaving ordinary tags and headings alone (#49).
 - A directory scan reports a folder it cannot open as unscanned, with its error, in text, JSON and SARIF output and in the Action's summary, and exits 2, as it does for an unreadable file. Before, the folder and everything in it were skipped without a word (#222, by @jwalith4418-Mj).
 
 - SG-006 reads more pipeline shapes the way the shell does. No longer flagged: a stage that replaces the download with output of its own (`| wc -l | bash`, a checksum, `echo`), a script file named without an extension (`| bash summarize`), and `curl ... > saved.sh | bash`, where the download goes to the file. Now flagged: `bash --rcfile $(echo ./local.rc)` after a download, and a download fed in with `< <(curl ...)`, `<<< "$(curl ...)"` or `. <(curl ...)`. Any other middle stage (`gunzip`, `sed`, `head`) still passes the download on, so those keep the finding, and so does a redirection inside a `$(...)` substitution, which belongs to the substituted command (#193, by @noahkhomer18).
