@@ -3884,7 +3884,7 @@ def _json_runner_matches(text: str) -> list[str]:
     for written in _ONE_LINE_ARGS.finditer(text):
         try:
             values = json.loads(written.group(1))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if all(isinstance(value, str) for value in values):
             one_line_args.setdefault(tuple(values), written.group(0))
@@ -3894,12 +3894,12 @@ def _json_runner_matches(text: str) -> list[str]:
             continue
         try:
             as_written.setdefault(json.loads(literal.group(0)), literal.group(0))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
     for block in _json_blocks(text):
         try:
             nodes = [json.loads(block)]
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         while nodes:
             node = nodes.pop()
