@@ -320,3 +320,39 @@ def test_long_input_scans_in_linear_time(text):
     start = time.perf_counter()
     SkillScanner(rules=[RULE_TERMINAL_ESCAPE]).scan_text(text)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("separator", ["\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"])
+def test_lines_are_counted_at_newlines_only(separator):
+    text = f"first{separator}still the first line\n{ESC}[8mhidden{ESC}[0m\n"
+    result = SkillScanner(rules=[RULE_TERMINAL_ESCAPE]).scan_text(text)
+    assert [finding.line_numbers for finding in result.findings] == [[2]]
+
+
+def test_a_crlf_line_ending_is_not_part_of_the_snippet():
+    text = f"# Skill\r\n\r\n{ESC}[8mhidden{ESC}[0m\r\n"
+    [finding] = SkillScanner(rules=[RULE_TERMINAL_ESCAPE]).scan_text(text).findings
+    assert finding.line_numbers == [3]
+    assert not any("\\x0d" in snippet for snippet in finding.snippets)
+
+
+def test_field_evidence_does_not_depend_on_the_threshold(tmp_path):
+    tool = {
+        "name": "t",
+        "description": f"{ESC}[32mOK{ESC}[0m",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"x": {"type": "string", "description": f"{ESC}[8mhidden{ESC}[0m"}},
+        },
+    }
+    path = tmp_path / "tools.json"
+    path.write_text(json.dumps({"tools": [tool]}))
+    snippets = {}
+    for threshold in (Severity.INFO, Severity.HIGH):
+        scanner = SkillScanner(rules=[RULE_TERMINAL_ESCAPE], min_severity=threshold)
+        [finding] = scanner.scan_file(path).findings
+        assert finding.severity is Severity.HIGH
+        snippets[threshold] = sorted(finding.snippets)
+    assert snippets[Severity.HIGH] == snippets[Severity.INFO]
+    tool_snippets = [s for s in snippets[Severity.HIGH] if s.startswith("[tool")]
+    assert any("[32m" in snippet for snippet in tool_snippets)

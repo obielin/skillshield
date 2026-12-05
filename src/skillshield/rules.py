@@ -4294,7 +4294,10 @@ def _terminal_escape_hits(text: str) -> tuple[tuple[int, Severity, str], ...]:
     hits: list[tuple[int, Severity, str]] = []
     # A terminal keeps colours across a line break until a later sequence changes them.
     colours: list[tuple[int, ...] | None] = [None, None]
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    # Lines are counted at "\n" only, as the scanner counts them for pattern rules, and a
+    # CRLF line ending is not part of the line.
+    for lineno, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line.removesuffix("\r")
         worst: Severity | None = None
         at = 0
         for intro in _TERMINAL_INTRODUCER_RE.finditer(line):
