@@ -20,6 +20,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- Every rule is timed against four hostile inputs (100,000 blank lines, 1 MB of spaces, 1 MB of one repeated word and a 500 KB line with no spaces), on text and, for MCP listing rules, on a parsed listing. Each must finish in under a second, so a slow pattern fails CI (#69, by @s1reyash).
 - CI tests on Python 3.13 and 3.14 as well as 3.10 to 3.12, and the package metadata lists 3.13 and 3.14 as supported (#109, by @Noblesse013).
 - SG-008, SG-013, SG-001's Chinese, Japanese and Korean checks, and the hidden-text pass before every rule skip their line-by-line walks when the text cannot match. On 4 MB benchmark files SG-008 is about 35–40% faster, SG-013 about 60% faster, and a full scan 7–10% faster, with the same findings (#144, by @cardtable).
 - The README is shorter and starts with how to get involved. The full reference moved to pages under `docs/`: usage, rules and scoring, MCP servers, output formats and CI. CONTRIBUTING.md walks through a first contribution, closing a detection gap step by step.
