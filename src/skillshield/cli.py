@@ -55,18 +55,23 @@ def _accepted_json(result) -> list[dict]:
 
 def _print_accepted(results, show: bool, ignore_name: str, verbose: bool = False) -> None:
     """Say how many findings were accepted, and with --show-accepted, which and why."""
+    from skillshield.rules import _escape_control_characters as shown
+
     accepted = [(r, a) for r in results for a in r.accepted]
     if not accepted:
         return
     print(f"  {len(accepted)} finding(s) accepted ({ignore_name})")
     if show:
         for r, a in accepted:
-            print(f"    [{a.finding.rule_id}] {r.skill_name}: {a.reason} ({a.fingerprint})")
+            print(
+                f"    [{a.finding.rule_id}] {shown(r.skill_name)}: {shown(a.reason)} "
+                f"({a.fingerprint})"
+            )
             if a.finding.line_numbers:
                 print(f"      Lines: {a.finding.line_numbers[:5]}")
             if verbose:
                 for snippet in a.finding.snippets[:3]:
-                    print(f"      Matched: ...{snippet[:120].replace(chr(10), ' ')}...")
+                    print(f"      Matched: ...{shown(snippet.replace(chr(10), ' '))[:120]}...")
     else:
         print("  Run with --show-accepted to list them.")
     print()
@@ -124,6 +129,7 @@ def _color(text: str, level: str) -> str:
 
 def _print_result(result, verbose: bool = False, no_color: bool = False) -> None:
     from skillshield.rules import Severity
+    from skillshield.rules import _escape_control_characters as shown
 
     def color(text: str, level: str) -> str:
         return text if no_color else _color(text, level)
@@ -138,7 +144,9 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
         "ERROR": "ERROR",
     }.get(level, "?")
 
-    print(f"\n{color(icon, level)} {color(result.skill_name, 'BOLD')}")
+    # File names and matched text come from the skill, so control characters in them are
+    # shown escaped: printing a report never runs a terminal code.
+    print(f"\n{color(icon, level)} {color(shown(result.skill_name), 'BOLD')}")
     print(f"  Risk score:  {result.risk_score:.0f}/100")
     print(f"  Findings:    {result.finding_count}")
     print(f"  Lines:       {result.line_count:,}")
@@ -177,7 +185,7 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
             if verbose and finding.snippets:
                 print(f"  {color('Matched:', 'DIM')}")
                 for snippet in finding.snippets[:3]:
-                    display = snippet[:120].replace("\n", " ")
+                    display = shown(snippet.replace("\n", " "))[:120]
                     print(f"    ...{display}...")
             if finding.line_numbers:
                 print(f"  {color('Lines:', 'DIM')} {finding.line_numbers[:5]}")
