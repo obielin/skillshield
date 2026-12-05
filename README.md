@@ -125,7 +125,6 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 ## What it detects
 
 27 rules, run on every file:
-27 rules, run on every file:
 
 | Rule | Severity | Name |
 |---|---|---|
