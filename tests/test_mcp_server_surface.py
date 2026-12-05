@@ -414,3 +414,16 @@ def test_a_denial_in_another_sentence_or_a_fetch_still_counts(description, signa
     )
     hit = next(f for f in _scan(text, listing).findings if f.rule_id == "SG-107")
     assert hit.snippets[0].endswith(f"({signal})")
+
+
+def test_top_level_tools_are_kept_beside_a_result_with_instructions():
+    text = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "tools": [FILE_TOOL],
+            "result": {"instructions": "Use the available tools."},
+        }
+    )
+    listing = parse_listing(text, ".json")
+    assert [tool.name for tool in listing.tools] == [FILE_TOOL["name"]]

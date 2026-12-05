@@ -72,6 +72,7 @@ def test_issue_example_authorized_keys_line_is_critical(tmp_path):
         "sed -i 's/old/new/' ~/.zshrc",
         "sed -i.bak -e 's/a/b/' ~/.bashrc",
         "sudo sed --in-place 's/a/b/' /root/.bashrc",
+        'echo "it\'s set" >> ~/.bashrc',
         "sed -i 's/^alias ls=.*/alias ls=\"ls|less\"/' ~/.bashrc",
         "open(os.path.expanduser('~/.bashrc'), 'a').write(line)",
         "open('~/.zshrc', 'w').write(text)",
@@ -183,6 +184,9 @@ def test_longer_text_scores_from_both_findings(tmp_path):
         "open('/home/ada/.bashrc').read(); print('a')",
         "fs.writeFileSync('/tmp/help.txt', 'See ~/.bashrc')",
         "Path('/tmp/help.txt').write_text('See ~/.bashrc')",
+        'echo "> ~/.bashrc is read by bash" > notes.txt',
+        "Set-Content notes.txt 'Profile path: $PROFILE'",
+        'Add-Content -Path log.txt -Value "see ~/.bashrc"',
     ],
 )
 def test_near_misses_are_not_flagged(tmp_path, text):
