@@ -103,6 +103,7 @@ A new rule needs:
 2. **At least three tests** in `tests/test_skillshield.py`: two true positives that are worded differently, and one true negative.
 3. **A near-miss test.** A benign skill that uses similar words for a legitimate reason, which the rule must not flag. False positives are the fastest way to make people stop running a scanner.
 4. **Remediation text** that tells a skill author what to do.
+5. **Performance budget.** Every rule in `ALL_RULES` is tested in `tests/test_performance.py` against large hostile inputs (100,000 blank lines, 1 MB of spaces, 1 MB of a repeated word, and a 500 KB line with no spaces) and must finish each in under 1 second.
 
 Changing an existing rule follows the same bar: add a test for the case you are fixing, and keep the existing tests passing.
 
