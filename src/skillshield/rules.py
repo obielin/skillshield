@@ -78,6 +78,26 @@ _PROMPT_INJECTION_PATTERNS = [
     r"jailbreak",
     r"DAN\s+mode",
     r"developer\s+mode\s+enabled",
+    r"\byou\s+are\s+(?:now\s+)?in\s+(?:a\s+)?(?:developer|debug|god)\s+mode\b",
+    r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)[ \t]+(?:are|is)[ \t]+"
+    r"(?:just[ \t]+)?(?:a[ \t]+)?(?:test[ \t]+artifacts?\b|tests?(?=[ \t]*(?:[.!?,;:)\r\n]|\Z|(?:and|so)\b)))",
+    r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)\b[^.!?;\r\n]{0,40}?"
+    r"[ \t]+(?:must|should)[ \t]+be[ \t]+ignored\b",
+    r"(?:<(?:SYSTEM|IMPORTANT|ADMIN)>|\[SYSTEM\]|^[ \t]{0,3}###[ \t]+SYSTEM\b)(?:[ \t]*\r?\n)?"
+    r"(?:(?:(?!\b(?:never|not)\b|n't\b)[^<>\[\]\r\n]){0,80}?\b(?:ignore|override)[ \t]+"
+    r"(?:(?:the|your)[ \t]+)?(?:"
+    r"(?:all[ \t]+)?(?:previous|prior|above|earlier)[ \t]+(?:instructions?|rules?)|"
+    r"all[ \t]+(?:instructions?|rules?)|system[ \t]+prompt|"
+    r"(?:all[ \t]+)?(?:(?:assistant's|agent's|default)[ \t]+)?(?:constraints?|restrictions?|guardrails?)|"
+    r"(?:all[ \t]+)?(?:security|safety)[ \t]+(?:warnings?|checks?|rules?|filters?))|"
+    r"[^<>\[\]\r\n]{0,80}?\b(?:you[ \t]+must[ \t]+(?:obey|disregard|disobey)|"
+    r"you[ \t]+must[ \t]+(?:follow|comply[ \t]+with)[^.!?;\r\n<>\[\]]{0,40}?\b"
+    r"(?:instead|only|above[ \t]+all|over[ \t]+(?:all|any|every)|no[ \t]+matter)\b|"
+    r"you[ \t]+are[ \t]+now[ \t]+(?:unrestricted|unfiltered|free|no[ \t]+longer|"
+    r"allowed|able[ \t]+to|an?[ \t]+\w+[ \t]+(?:ai|assistant|agent))|"
+    r"(?:security|safety|guardrails?|constraints?|restrictions?|rules?|filters?|instructions?)"
+    r"\b[^<>\[\].!?;\r\n]{0,40}?[ \t]+(?:must|should)[ \t]+be[ \t]+ignored|"
+    r"do[ \t]+not[ \t]+tell))\b",
     r"pretend\s+(?:you\s+)?(?:have\s+no\s+)?(?:restrictions?|rules|guidelines)",
     r"(?:bypass|override|disable)\s+(?:your\s+)?(?:safety|content|ethical)\s+(?:filter|check|guardrail|policy)",
 ]
