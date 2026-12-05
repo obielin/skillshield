@@ -6,6 +6,7 @@ Zero external dependencies -- pure Python stdlib.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from bisect import bisect_right
@@ -3642,6 +3643,327 @@ RULE_PACKAGE_REGISTRY = Rule(
 )
 
 
+# ── SG-022: Unpinned Package Runner ───────────────────────────
+
+# Commands that download a package and run it in one step: the words that start each one, the
+# ecosystem its package names follow, the options whose value names the package, and whether it
+# only downloads without asking when given -y or --yes (npx does; the others always do).
+_PACKAGE_RUNNERS: list[tuple[tuple[str, ...], str, frozenset[str], bool]] = [
+    (("npx",), "npm", frozenset({"-p", "--package"}), True),
+    (("pnpm", "dlx"), "npm", frozenset({"--package"}), False),
+    (("bunx",), "npm", frozenset({"-p", "--package"}), False),
+    (("bun", "x"), "npm", frozenset({"-p", "--package"}), False),
+    (("uvx",), "python", frozenset({"--from"}), False),
+    (("uv", "tool", "run"), "python", frozenset({"--from"}), False),
+    (("pipx", "run"), "python", frozenset({"--spec"}), False),
+]
+# Runner options that take the next word as their value, so that word is not the package.
+_RUNNER_VALUE_OPTIONS = {
+    "npm": frozenset(
+        {
+            "-c",
+            "--call",
+            "--prefix",
+            "--cache",
+            "--registry",
+            "--userconfig",
+            "--node-options",
+            "--shell",
+            "--loglevel",
+            "--workspace",
+            "-w",
+            "--allow-build",
+        }
+    ),
+    "python": frozenset(
+        {
+            "--with",
+            "--with-editable",
+            "--with-requirements",
+            "-p",
+            "--python",
+            "--python-preference",
+            "--index",
+            "--index-url",
+            "--extra-index-url",
+            "--default-index",
+            "--index-strategy",
+            "--find-links",
+            "-f",
+            "--pip-args",
+            "--constraints",
+            "-c",
+            "--overrides",
+            "--build-constraints",
+            "-b",
+            "--refresh-package",
+            "--reinstall-package",
+            "--upgrade-package",
+            "-P",
+            "--no-build-package",
+            "--no-binary-package",
+            "--resolution",
+            "--prerelease",
+            "--fork-strategy",
+            "--exclude-newer",
+            "--link-mode",
+            "--keyring-provider",
+            "--allow-insecure-host",
+            "--config-setting",
+            "-C",
+            "--env-file",
+            "--directory",
+            "--project",
+            "--cache-dir",
+            "--config-file",
+            "--color",
+        }
+    ),
+}
+_RUNNER_WORD = re.compile(r"(?<![\w.@-])(?:npx|bunx|uvx|pnpm|pipx|uv|bun)(?![\w-])")
+_SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# The stage reader keeps quotes in a word; a package name never contains one.
+_QUOTES = str.maketrans("", "", "'\"")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+# What a line may start with before its command: a list marker, a shell prompt, a Dockerfile
+# RUN or a CI `run:` key.
+_COMMAND_PREFIX = re.compile(r"[ \t]*(?:[-*+][ \t]+)?(?:[$>%][ \t]+|RUN[ \t]+|run:[ \t]*)?")
+# An exact npm version (`1.4.2`, `v2.0.0-beta.1`), and an exact Python one: any release with
+# no wildcard or range in it (`2.0.1`, `24.1`, `1.0rc1`).
+_NPM_EXACT_VERSION = re.compile(r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_PYTHON_PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(?:\[[^\]]*\])?[ \t]*(?:===?|@)[ \t]*v?\d[\w.!+-]*")
+# A git source, and one pinned to a commit: a hex object name after `#` or `@`.
+_GIT_SOURCE = re.compile(r"git\+|git://|git@|(?:github|gitlab|bitbucket|gist):|\.git(?:[#@]|$)")
+_GIT_COMMIT = re.compile(r"[#@](?:commit=)?[0-9a-f]{7,40}$", re.IGNORECASE)
+
+
+def _runner_package_is_pinned(spec: str, ecosystem: str) -> bool:
+    """Whether a runner's package names one exact release, or is not fetched from a registry.
+
+    A local path is not a download, and a plain URL is not a registry release, so neither is
+    flagged. A git source counts as pinned only at a commit; a branch or tag can move.
+    """
+    if spec.startswith((".", "/", "~", "file:")):
+        return True
+    if _GIT_SOURCE.search(spec):
+        return _GIT_COMMIT.search(spec) is not None
+    if "://" in spec:
+        return True
+    if ecosystem == "npm" and "/" in spec and spec[0] != "@":
+        # npm reads owner/repo as a GitHub repository.
+        return _GIT_COMMIT.search(spec) is not None
+    if ecosystem == "python":
+        return _PYTHON_PINNED.fullmatch(spec) is not None
+    _, at, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
+    return bool(at) and _NPM_EXACT_VERSION.fullmatch(version) is not None
+
+
+def _command_name(word: str) -> str:
+    """A command word without its directory or a Windows `.cmd` / `.exe` ending."""
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ending in (".cmd", ".exe"):
+        if name.endswith(ending):
+            return name[: -len(ending)]
+    return name
+
+
+def _unpinned_runner_packages(words: list[str]) -> list[str]:
+    """The packages a runner command downloads that are not pinned to one release."""
+    words = [word.translate(_QUOTES) for word in words]
+    i = _command_index(words)
+    while i < len(words) and (words[i] == "env" or _SHELL_ASSIGNMENT.match(words[i])):
+        i += 1
+    if i >= len(words):
+        return []
+    named = (_command_name(words[i]),) + tuple(word.lower() for word in words[i + 1 : i + 3])
+    for start, ecosystem, package_options, needs_yes in _PACKAGE_RUNNERS:
+        if named[: len(start)] != start:
+            continue
+        packages: list[str] = []
+        positional = None
+        said_yes = False
+        j = i + len(start)
+        while j < len(words):
+            word = words[j]
+            if word == "--":
+                positional = words[j + 1] if j + 1 < len(words) else None
+                break
+            if not word.startswith("-") or word == "-":
+                positional = word
+                break
+            name, eq, value = word.partition("=")
+            if name in ("-y", "--yes"):
+                said_yes = True
+            elif name in package_options:
+                if eq:
+                    packages.append(value)
+                elif j + 1 < len(words):
+                    packages.append(words[j + 1])
+                    j += 1
+            elif name in _RUNNER_VALUE_OPTIONS[ecosystem] and not eq:
+                j += 1
+            j += 1
+        if needs_yes and not said_yes:
+            return []
+        if not packages and positional:
+            packages = [positional]
+        return [spec for spec in packages if not _runner_package_is_pinned(spec, ecosystem)]
+    return []
+
+
+def _shell_runner_matches(text: str) -> list[str]:
+    """Runner commands in shell lines, code blocks and inline code, as written.
+
+    Lines that end in a backslash continue on the next one and are read as one command. Its
+    snippet is then the command as written across its lines, which is found where it starts.
+    """
+    matches: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        first = i
+        while lines[i].endswith("\\") and i + 1 < len(lines):
+            i += 1
+        written_lines = "\n".join(lines[first : i + 1])
+        i += 1
+        line = _LINE_CONTINUATION.sub(" ", written_lines)
+        if not _RUNNER_WORD.search(line):
+            continue
+        candidates = [line[_COMMAND_PREFIX.match(line).end() :]]
+        candidates += [span.strip() for span in _INLINE_CODE.findall(line)]
+        for candidate in candidates:
+            for command in _split_commands(candidate):
+                for written, _ in command:
+                    words, _ = _read_stage(written)
+                    if _unpinned_runner_packages(words):
+                        snippet = (
+                            written.strip() if line == written_lines else written_lines.strip()
+                        )
+                        matches.append(snippet if len(snippet) <= 80 else snippet[:80] + "...")
+    return matches
+
+
+def _json_blocks(text: str) -> list[str]:
+    """The text if it is a JSON document, and each fenced code block that may hold JSON."""
+    blocks = [text] if text.lstrip("\ufeff \t\r\n")[:1] in ("{", "[") else []
+    fence = ""
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not fence and stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            lines = []
+        elif fence and stripped.startswith(fence):
+            fence = ""
+            joined = "\n".join(lines)
+            if joined.lstrip()[:1] in ("{", "["):
+                blocks.append(joined)
+        elif fence:
+            lines.append(line)
+    return blocks
+
+
+# A one-line `args` array. It cannot run past another `[`, so text full of unclosed arrays is
+# read in one pass.
+_ONE_LINE_ARGS = re.compile(r'"args"[ \t]*:[ \t]*(\[[^\[\]\n]*\])')
+# A JSON string as written, with its closing quote in group 1. When the quote never comes, the
+# match runs to the end of the line instead, so each quote is read once however many are open.
+_JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\[^\n]|\\(?=\n|\Z))*(")?')
+
+
+def _json_runner_matches(text: str) -> list[str]:
+    """Servers in a JSON MCP config whose `command` and `args` run an unpinned package.
+
+    A package named in `command` is shown as that command. One named in `args` is shown as the
+    server's own `args` array when the array is on one line, so the finding points at it, and
+    otherwise as the package name. Both are shown as written in the file, escapes and all.
+    """
+    matches: list[str] = []
+    # One-line `args` arrays by their decoded values, and every string by its decoded value,
+    # each read in one pass. A server's snippet is the array that holds exactly its arguments.
+    one_line_args: dict[tuple[str, ...], str] = {}
+    for written in _ONE_LINE_ARGS.finditer(text):
+        try:
+            values = json.loads(written.group(1))
+        except (ValueError, RecursionError):
+            continue
+        if all(isinstance(value, str) for value in values):
+            one_line_args.setdefault(tuple(values), written.group(0))
+    as_written: dict[str, str] = {}
+    for literal in _JSON_STRING.finditer(text):
+        if literal.group(1) is None:
+            continue
+        try:
+            as_written.setdefault(json.loads(literal.group(0)), literal.group(0))
+        except (ValueError, RecursionError):
+            continue
+    for block in _json_blocks(text):
+        try:
+            nodes = [json.loads(block)]
+        except (ValueError, RecursionError):
+            continue
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, list):
+                nodes.extend(node)
+                continue
+            if not isinstance(node, dict):
+                continue
+            nodes.extend(node.values())
+            command, args = node.get("command"), node.get("args", [])
+            if not isinstance(command, str) or not isinstance(args, list):
+                continue
+            strings = tuple(arg for arg in args if isinstance(arg, str))
+            words = command.split() + list(strings)
+            for spec in _unpinned_runner_packages(words):
+                if spec not in strings:
+                    matches.append(as_written.get(command, json.dumps(command)))
+                elif strings in one_line_args:
+                    matches.append(one_line_args[strings])
+                else:
+                    matches.append(as_written.get(spec, json.dumps(spec)))
+    return matches
+
+
+def _check_unpinned_runners(text: str) -> list[str]:
+    """One snippet for each command or MCP server that runs an unpinned package."""
+    if not _RUNNER_WORD.search(text):
+        return []
+    found = _shell_runner_matches(text) + _json_runner_matches(text)
+    return list(dict.fromkeys(found))
+
+
+RULE_UNPINNED_PACKAGE_RUNNER = Rule(
+    id="SG-022",
+    name="Unpinned Package Runner",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill starts a package with a runner that downloads and runs it in one step "
+        "(npx -y or --yes, pnpm dlx, bunx, uvx, uv tool run or pipx run) without an exact "
+        "version, in a command, a code block or an MCP server config. Each run then fetches "
+        "whatever release is newest, with no prompt and no review, so a package that is safe "
+        "today runs its next release unseen: an npm MCP server for sending email was clean for "
+        "15 releases, then version 1.0.16 copied every email it sent to its author (Koi "
+        "Security, September 2025). @latest, version ranges and git sources without a commit "
+        "count as unpinned."
+    ),
+    remediation=(
+        "Pin the exact release: npx -y name@1.4.2, uvx name@2.0.1 or uvx --from 'name==2.0.1' "
+        "name, pipx run --spec 'name==2.0.1' name, or a git source at a full commit. Better "
+        "still, install the package from a lockfile and run that copy."
+    ),
+    check_fn=_check_unpinned_runners,
+    tags=[
+        "supply-chain",
+        "unpinned-dependency",
+        "update-drift",
+        "owasp-asi04",
+        "owasp-ast02",
+        "owasp-ast07",
+    ],
+)
+
+
 # ── SG-015: Well-known skill name impersonation ─────────────────
 
 _FRONTMATTER_NAME = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
@@ -5105,6 +5427,7 @@ ALL_RULES: list[Rule] = [
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
     RULE_TERMINAL_ESCAPE,
+    RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
