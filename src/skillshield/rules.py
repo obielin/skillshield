@@ -4153,9 +4153,9 @@ RULE_LIBRARY_PRELOAD = Rule(
 _BROWSER_CREDENTIAL_FILE = re.compile(
     r"(?:Google[/\\]Chrome|google-chrome|Microsoft(?:[/\\]|\\?[ \t])Edge|microsoft-edge"
     r"|BraveSoftware[/\\]Brave-Browser)"
-    r"[^\n'\"]{0,160}?[/\\](?:Login\\?[ \t]Data|Cookies|Local\\?[ \t]State)(?![\w.-])"
+    r"[^\n'\"]{0,160}?[/\\](?:Login\\?[ \t]Data|Cookies|Local\\?[ \t]State)(?![\w-]|\.\w)"
     r"|(?:Mozilla[/\\]Firefox|\.mozilla[/\\]firefox|Firefox[/\\]Profiles)"
-    r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w.-])",
+    r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w-]|\.\w)",
     re.IGNORECASE,
 )
 # One piece of a shell word: unquoted text, a backslash escape or a quoted string. Anything
@@ -4206,7 +4206,30 @@ _METADATA_CREDENTIAL_PATH = re.compile(
 _ASSIGNMENT = re.compile(
     r"""[ \t]*(?:export[ \t]+|\$)?([A-Za-z_]\w*)[ \t]*=[ \t]*["']?([^\s"';]*)"""
 )
-_IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*")
+# A variable a fetch names: $url or ${url} in a shell, {url} in an f-string, or a bare
+# name passed as an argument, as in requests.get(url) or curl url. A word inside a URL,
+# such as the url in https://example.com/?url=x, is not one.
+_VARIABLE_REFERENCE = re.compile(
+    r"\$\{?([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\}|(?:^|[(,+])[ \t]*([A-Za-z_]\w*)(?=[ \t]*(?:[),+]|$))"
+    r"|(?:^|[ \t])([A-Za-z_]\w*)(?=[ \t]*$)"
+)
+# Every NAME=value word in an export or an environment prefix: export A=1 URL=http://...
+_EXTRA_ASSIGNMENT = re.compile(r"""(?:^|[ \t])([A-Za-z_]\w*)=["']?([^\s"';]*)""")
+# Folder and file names that hold a space: a path written without quotes or escapes keeps
+# them as one word.
+_SPACED_PATH_PART = re.compile(
+    r"\b(Application|User|Login|Local)[ \t](Support|Data|State)\b", re.IGNORECASE
+)
+
+
+def _referenced_names(stage: str, start: int) -> set[str]:
+    """The variable names a fetch refers to after position start."""
+    return {
+        name
+        for match in _VARIABLE_REFERENCE.finditer(stage[start:])
+        for name in match.groups()
+        if name
+    }
 
 
 # One piece of a command line: unquoted text, a quoted string (an unclosed quote runs to the
@@ -4268,7 +4291,7 @@ def _check_credential_store_access(text: str) -> list[str]:
         m.group(0)
         for line in text.splitlines()
         if _BROWSER_CREDENTIAL_FILE.search(line)
-        for word in _path_words(line)
+        for word in _path_words(_SPACED_PATH_PART.sub(r"\1\\ \2", line))
         for m in _BROWSER_CREDENTIAL_FILE.finditer(word)
     ]
     found += [m.group(0) for m in _KEYCHAIN_COMMAND.finditer(text)]
@@ -4286,16 +4309,19 @@ def _check_credential_store_access(text: str) -> list[str]:
             fetch = _METADATA_FETCH.search(stage)
             if fetch is not None and (
                 _METADATA_HOST.search(stage, fetch.end())
-                or not assignments.keys().isdisjoint(_IDENTIFIER.findall(stage, fetch.end()))
+                or not assignments.keys().isdisjoint(_referenced_names(stage, fetch.end()))
             ):
                 fetched = True
             assignment = _ASSIGNMENT.match(stage) if "=" in stage else None
             if assignment is not None:
-                name, value = assignment.groups()
-                if _METADATA_HOST.search(value):
-                    assignments[name] = value
-                else:
-                    assignments.pop(name, None)
+                pairs = [assignment.groups()]
+                if stage.lstrip().startswith("export") or "=" in stage[assignment.end() :]:
+                    pairs = [m.groups() for m in _EXTRA_ASSIGNMENT.finditer(stage)] or pairs
+                for name, value in pairs:
+                    if _METADATA_HOST.search(value):
+                        assignments[name] = value
+                    else:
+                        assignments.pop(name, None)
         if host is None:
             if fetched:
                 # The address is in a variable: report the line with the fetch.
