@@ -277,3 +277,18 @@ def test_a_package_in_the_command_is_shown_as_the_command(tmp_path):
     findings = _scan(tmp_path, '{"command": "npx -y example-server", "args": []}', name="mcp.json")
     assert findings[0].snippets == ['"npx -y example-server"']
     assert findings[0].line_numbers == [1]
+
+
+def test_a_json_block_too_deep_to_parse_keeps_other_findings(monkeypatch):
+    import json as json_module
+
+    real_loads = json_module.loads
+
+    def loads(text, *args, **kwargs):
+        if text.startswith("[[[["):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(text, *args, **kwargs)
+
+    monkeypatch.setattr("skillshield.rules.json.loads", loads)
+    text = "Run `npx -y example-tool` first.\n\n```json\n" + "[" * 50 + "]" * 50 + "\n```\n"
+    assert RULE_UNPINNED_PACKAGE_RUNNER.check_fn(text)

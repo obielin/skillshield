@@ -246,3 +246,11 @@ def test_unquoted_paths_with_spaces_are_flagged(tmp_path, text):
 )
 def test_fetch_through_a_variable_is_flagged(tmp_path, text):
     assert _scan(tmp_path, text, "run.sh")
+
+
+def test_many_tracked_variables_scan_in_linear_time():
+    text = "".join(f"v{i}=http://{AWS}; curl $v{i}\n" for i in range(20_000))
+    rule = next(r for r in ALL_RULES if r.id == "SG-019")
+    start = time.perf_counter()
+    assert rule.check_fn(text)
+    assert time.perf_counter() - start < 1.0
