@@ -4551,9 +4551,12 @@ _SPACED_PATH_PART = re.compile(
 )
 
 
+_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
 def _refers_to(rest: str, names: dict[str, str]) -> bool:
     """Whether the text after a fetch refers to one of these variables."""
-    present = [name for name in names if name in rest]
+    present = names.keys() & set(_WORD.findall(rest))
     if not present:
         return False  # the cheap check: most fetches name none of them
     referenced = {
@@ -4629,14 +4632,15 @@ def _check_credential_store_access(text: str) -> list[str]:
     # values that name a metadata address are kept, so a command without an address needs
     # reading only while one of them is set (to see it fetched or assigned something else).
     assignments: dict[str, str] = {}
-    # Matches any tracked variable name as a whole word. A command without an address that
-    # names none of them can neither fetch one nor reassign one, so it is skipped before it
-    # is split into stages.
-    tracked: re.Pattern[str] | None = None
+    # A command without an address that names none of the tracked variables can neither
+    # fetch one nor reassign one, so it is skipped before it is split into stages. The check
+    # reads the command's words once, so it costs the same however many names are tracked.
     for lines in _shell_commands(text) if _METADATA_HOST.search(text) else []:
         command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
         host = _METADATA_HOST.search(command)
-        if host is None and (tracked is None or not tracked.search(command)):
+        if host is None and (
+            not assignments or assignments.keys().isdisjoint(_WORD.findall(command))
+        ):
             continue
         fetched = False
         for stage in _stages(command):
@@ -4656,11 +4660,6 @@ def _check_credential_store_access(text: str) -> list[str]:
                         assignments[name] = value
                     else:
                         assignments.pop(name, None)
-                tracked = (
-                    re.compile(r"\b(?:" + "|".join(map(re.escape, assignments)) + r")\b")
-                    if assignments
-                    else None
-                )
         if host is None:
             if fetched:
                 # The address is in a variable: report the line with the fetch.
