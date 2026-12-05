@@ -25,6 +25,8 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-017 | HIGH | Git Setting That Runs a Program | `git config` (with `--global`, `--system` or none) that sets `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.fsmonitor` or `credential.helper`, and the same keys written into the `[core]` or `[credential]` section of a `.gitconfig` file. Git then runs the named program on later commands, and `credential.helper` also receives the user's credentials. Reading or unsetting a key, and prose that only explains a key, are not flagged. |
 | SG-018 | MEDIUM | Library Preloaded Into Other Programs | `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` set to a value (`export`, `env`, `setenv`, Dockerfile `ENV`, or a leading assignment), `LD_LIBRARY_PATH` with a temporary or download folder among its entries (`/tmp`, `/var/tmp`, `/dev/shm`, `~/Downloads`), and writes to `/etc/ld.so.preload` (a redirect, `tee`, `cp`, `mv`, `install` or Python `open` for writing). A library loaded this way runs inside every program started afterwards. MEDIUM because some legitimate skills do this: the finding asks the reviewer to check why. Mentions that only explain the variables, `unset`, an empty value, and reading `/etc/ld.so.preload` are not flagged. |
 | SG-019 | HIGH | Credential Store Access | Reading a browser's saved passwords, cookies or their decryption key (Chrome, Edge and Brave `Login Data`, `Cookies` and `Local State`; Firefox `logins.json` and `key4.db`), keychain commands (`security find-generic-password`, `security dump-keychain`, `secret-tool lookup`, `cmdkey /list`), and requests to cloud metadata endpoints that hand out live credentials (`169.254.169.254`, `169.254.170.2`, `metadata.google.internal`, `100.100.100.200`). The browser's profile folder and the file must be in one path (one shell word, which may be quoted or contain escaped spaces; `Application Support`, `User Data`, `Login Data` and `Local State` count as one word without them), so `google-chrome https://example.com/Cookies` is not flagged. A metadata address only counts when it follows a fetch (`curl`, `wget`, `Invoke-RestMethod`, `requests.get` and the like) in the same command, where commands are split at `;`, `&`, `&&`, `||` and `|` and a line ending in `\` continues onto the next, or when it is written as a URL with a path or next to a credential path such as `latest/meta-data`, `security-credentials` or `computeMetadata`, or when a later fetch names a variable that was set to the address (`url=http://169.254.169.254; curl "$url"`). Documentation that only names the bare address, for example to require IMDSv2, is not flagged, unless a line that mentions a fetch command ends in `\` and the address is on the next line. See MITRE ATT&CK [T1555](https://attack.mitre.org/techniques/T1555/) and [T1552.005](https://attack.mitre.org/techniques/T1552/005/). |
+| SG-021 | HIGH | Terminal Escape Codes | The escape character (U+001B) or an 8-bit control introducer (U+009B, U+009D), raw or written out in code (`\x1b`, `\033`, `\u001b`, `\e[`, `^[[`), in skill text and in MCP tool names, descriptions and schemas. HIGH for a sequence that hides text (`ESC[8m`, or text in its background's colour), erases it (`ESC[2K`, `ESC[2J`), moves the cursor, or reaches outside the terminal: a link (OSC 8), a clipboard write (OSC 52) or a window title. LOW when every code only sets colour or style, as in `printf '\033[32mOK\033[0m'`. |
+| SG-022 | MEDIUM | Unpinned Package Runner | A package started with a runner that downloads and runs it in one step, `npx -y` or `--yes`, `pnpm dlx`, `bunx` (`bun x`), `uvx`, `uv tool run` or `pipx run`, without an exact version, in a command, a code block, inline code or the `command` and `args` of a JSON MCP server config. `@latest`, version ranges and git sources without a commit count as unpinned; `name@1.4.2`, `--from 'name==2.0.1'`, `--spec 'name==2.0.1'`, a git commit and a local path do not. `npx` without `-y` or `--yes`, which usually runs a package the project already installs (`npx eslint .`), is not flagged. |
 | SG-101 | HIGH | Unsafe Server Authentication | Saved MCP server metadata declares no authentication for a remote HTTP endpoint, contains a hardcoded credential, or uses HTTP outside loopback. Credential values are not copied into this rule's snippets. |
 | SG-102 | HIGH | Over-broad Tool Permissions | An MCP tool description claims access to any file, full filesystem access or unrestricted network requests. Matches explicit phrases in parsed listings, names the tool and reports its source line; it does not verify the server's actual permissions. Ported from [mcpscan MR-003](https://github.com/obielin/mcpscan/blob/main/src/mcpscan/rules.py). |
 | SG-103 | HIGH | Unrestricted Path Parameter | Each filesystem path parameter needs its own `pattern` or `enum` (including array `items`); a restriction on another field does not hide it. |
@@ -32,7 +34,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 
-That is 5 CRITICAL rules, 14 HIGH rules, 5 MEDIUM rules and 1 LOW rule (25 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 5 CRITICAL rules, 15 HIGH rules, 6 MEDIUM rules and 1 LOW rule (27 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
@@ -95,6 +97,8 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-017 | Git Setting That Runs a Program | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-018 | Library Preloaded Into Other Programs | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-019 | Credential Store Access | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
+| SG-021 | Terminal Escape Codes | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
+| SG-022 | Unpinned Package Runner | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise; AST07 Update Drift |
 | SG-101 | Unsafe Server Authentication | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
 | SG-102 | Over-broad Tool Permissions | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 | SG-103 | Unrestricted Path Parameter | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
@@ -102,7 +106,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata |
 | SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 
-AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009 and SG-014 flag the hiding techniques themselves: encoded text, invisible channels and compiled code that cannot be read.
+AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014 and SG-021 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, and terminal codes that hide text from a person reading it in a terminal.
 
 ### What is not covered yet
 
@@ -148,9 +152,9 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 ## Custom rules
 
-A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings).
+A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates each finding by the text that matched, never above the rule's `severity`, and a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 24 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 25 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re

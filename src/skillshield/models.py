@@ -15,6 +15,8 @@ class Finding:
     rule: Rule
     snippets: list[str]
     line_numbers: list[int] = field(default_factory=list)
+    # Set for a rule that rates each finding (Rule.severity_fn); otherwise the rule's own.
+    rated_severity: Severity | None = None
 
     @property
     def rule_id(self) -> str:
@@ -22,7 +24,7 @@ class Finding:
 
     @property
     def severity(self) -> Severity:
-        return self.rule.severity
+        return self.rated_severity or self.rule.severity
 
     @property
     def name(self) -> str:

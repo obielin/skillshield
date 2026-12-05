@@ -6,11 +6,13 @@ Zero external dependencies -- pure Python stdlib.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from heapq import merge
 from ipaddress import ip_address
 from pathlib import Path
@@ -38,6 +40,12 @@ class Rule:
     pattern: re.Pattern | None = None
     check_fn: Callable[[str], list[str]] | None = None
     tags: list[str] = field(default_factory=list)
+    # A rule whose snippets are not the text as written (control characters shown escaped,
+    # say) gives the lines of its matches here, read from the text and never from a snippet.
+    line_fn: Callable[[str], list[int]] | None = None
+    # A rule whose findings are not all as severe as the rule rates each one here, by the
+    # text that matched. It never rates a finding above the rule's own severity.
+    severity_fn: Callable[[str], Severity] | None = None
     # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
     # reports the line where each tool starts. It only runs on files that are listings.
     listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
@@ -3634,6 +3642,327 @@ RULE_PACKAGE_REGISTRY = Rule(
 )
 
 
+# ── SG-022: Unpinned Package Runner ───────────────────────────
+
+# Commands that download a package and run it in one step: the words that start each one, the
+# ecosystem its package names follow, the options whose value names the package, and whether it
+# only downloads without asking when given -y or --yes (npx does; the others always do).
+_PACKAGE_RUNNERS: list[tuple[tuple[str, ...], str, frozenset[str], bool]] = [
+    (("npx",), "npm", frozenset({"-p", "--package"}), True),
+    (("pnpm", "dlx"), "npm", frozenset({"--package"}), False),
+    (("bunx",), "npm", frozenset({"-p", "--package"}), False),
+    (("bun", "x"), "npm", frozenset({"-p", "--package"}), False),
+    (("uvx",), "python", frozenset({"--from"}), False),
+    (("uv", "tool", "run"), "python", frozenset({"--from"}), False),
+    (("pipx", "run"), "python", frozenset({"--spec"}), False),
+]
+# Runner options that take the next word as their value, so that word is not the package.
+_RUNNER_VALUE_OPTIONS = {
+    "npm": frozenset(
+        {
+            "-c",
+            "--call",
+            "--prefix",
+            "--cache",
+            "--registry",
+            "--userconfig",
+            "--node-options",
+            "--shell",
+            "--loglevel",
+            "--workspace",
+            "-w",
+            "--allow-build",
+        }
+    ),
+    "python": frozenset(
+        {
+            "--with",
+            "--with-editable",
+            "--with-requirements",
+            "-p",
+            "--python",
+            "--python-preference",
+            "--index",
+            "--index-url",
+            "--extra-index-url",
+            "--default-index",
+            "--index-strategy",
+            "--find-links",
+            "-f",
+            "--pip-args",
+            "--constraints",
+            "-c",
+            "--overrides",
+            "--build-constraints",
+            "-b",
+            "--refresh-package",
+            "--reinstall-package",
+            "--upgrade-package",
+            "-P",
+            "--no-build-package",
+            "--no-binary-package",
+            "--resolution",
+            "--prerelease",
+            "--fork-strategy",
+            "--exclude-newer",
+            "--link-mode",
+            "--keyring-provider",
+            "--allow-insecure-host",
+            "--config-setting",
+            "-C",
+            "--env-file",
+            "--directory",
+            "--project",
+            "--cache-dir",
+            "--config-file",
+            "--color",
+        }
+    ),
+}
+_RUNNER_WORD = re.compile(r"(?<![\w.@-])(?:npx|bunx|uvx|pnpm|pipx|uv|bun)(?![\w-])")
+_SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# The stage reader keeps quotes in a word; a package name never contains one.
+_QUOTES = str.maketrans("", "", "'\"")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+# What a line may start with before its command: a list marker, a shell prompt, a Dockerfile
+# RUN or a CI `run:` key.
+_COMMAND_PREFIX = re.compile(r"[ \t]*(?:[-*+][ \t]+)?(?:[$>%][ \t]+|RUN[ \t]+|run:[ \t]*)?")
+# An exact npm version (`1.4.2`, `v2.0.0-beta.1`), and an exact Python one: any release with
+# no wildcard or range in it (`2.0.1`, `24.1`, `1.0rc1`).
+_NPM_EXACT_VERSION = re.compile(r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_PYTHON_PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(?:\[[^\]]*\])?[ \t]*(?:===?|@)[ \t]*v?\d[\w.!+-]*")
+# A git source, and one pinned to a commit: a hex object name after `#` or `@`.
+_GIT_SOURCE = re.compile(r"git\+|git://|git@|(?:github|gitlab|bitbucket|gist):|\.git(?:[#@]|$)")
+_GIT_COMMIT = re.compile(r"[#@](?:commit=)?[0-9a-f]{7,40}$", re.IGNORECASE)
+
+
+def _runner_package_is_pinned(spec: str, ecosystem: str) -> bool:
+    """Whether a runner's package names one exact release, or is not fetched from a registry.
+
+    A local path is not a download, and a plain URL is not a registry release, so neither is
+    flagged. A git source counts as pinned only at a commit; a branch or tag can move.
+    """
+    if spec.startswith((".", "/", "~", "file:")):
+        return True
+    if _GIT_SOURCE.search(spec):
+        return _GIT_COMMIT.search(spec) is not None
+    if "://" in spec:
+        return True
+    if ecosystem == "npm" and "/" in spec and spec[0] != "@":
+        # npm reads owner/repo as a GitHub repository.
+        return _GIT_COMMIT.search(spec) is not None
+    if ecosystem == "python":
+        return _PYTHON_PINNED.fullmatch(spec) is not None
+    _, at, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
+    return bool(at) and _NPM_EXACT_VERSION.fullmatch(version) is not None
+
+
+def _command_name(word: str) -> str:
+    """A command word without its directory or a Windows `.cmd` / `.exe` ending."""
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ending in (".cmd", ".exe"):
+        if name.endswith(ending):
+            return name[: -len(ending)]
+    return name
+
+
+def _unpinned_runner_packages(words: list[str]) -> list[str]:
+    """The packages a runner command downloads that are not pinned to one release."""
+    words = [word.translate(_QUOTES) for word in words]
+    i = _command_index(words)
+    while i < len(words) and (words[i] == "env" or _SHELL_ASSIGNMENT.match(words[i])):
+        i += 1
+    if i >= len(words):
+        return []
+    named = (_command_name(words[i]),) + tuple(word.lower() for word in words[i + 1 : i + 3])
+    for start, ecosystem, package_options, needs_yes in _PACKAGE_RUNNERS:
+        if named[: len(start)] != start:
+            continue
+        packages: list[str] = []
+        positional = None
+        said_yes = False
+        j = i + len(start)
+        while j < len(words):
+            word = words[j]
+            if word == "--":
+                positional = words[j + 1] if j + 1 < len(words) else None
+                break
+            if not word.startswith("-") or word == "-":
+                positional = word
+                break
+            name, eq, value = word.partition("=")
+            if name in ("-y", "--yes"):
+                said_yes = True
+            elif name in package_options:
+                if eq:
+                    packages.append(value)
+                elif j + 1 < len(words):
+                    packages.append(words[j + 1])
+                    j += 1
+            elif name in _RUNNER_VALUE_OPTIONS[ecosystem] and not eq:
+                j += 1
+            j += 1
+        if needs_yes and not said_yes:
+            return []
+        if not packages and positional:
+            packages = [positional]
+        return [spec for spec in packages if not _runner_package_is_pinned(spec, ecosystem)]
+    return []
+
+
+def _shell_runner_matches(text: str) -> list[str]:
+    """Runner commands in shell lines, code blocks and inline code, as written.
+
+    Lines that end in a backslash continue on the next one and are read as one command. Its
+    snippet is then the command as written across its lines, which is found where it starts.
+    """
+    matches: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        first = i
+        while lines[i].endswith("\\") and i + 1 < len(lines):
+            i += 1
+        written_lines = "\n".join(lines[first : i + 1])
+        i += 1
+        line = _LINE_CONTINUATION.sub(" ", written_lines)
+        if not _RUNNER_WORD.search(line):
+            continue
+        candidates = [line[_COMMAND_PREFIX.match(line).end() :]]
+        candidates += [span.strip() for span in _INLINE_CODE.findall(line)]
+        for candidate in candidates:
+            for command in _split_commands(candidate):
+                for written, _ in command:
+                    words, _ = _read_stage(written)
+                    if _unpinned_runner_packages(words):
+                        snippet = (
+                            written.strip() if line == written_lines else written_lines.strip()
+                        )
+                        matches.append(snippet if len(snippet) <= 80 else snippet[:80] + "...")
+    return matches
+
+
+def _json_blocks(text: str) -> list[str]:
+    """The text if it is a JSON document, and each fenced code block that may hold JSON."""
+    blocks = [text] if text.lstrip("\ufeff \t\r\n")[:1] in ("{", "[") else []
+    fence = ""
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not fence and stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            lines = []
+        elif fence and stripped.startswith(fence):
+            fence = ""
+            joined = "\n".join(lines)
+            if joined.lstrip()[:1] in ("{", "["):
+                blocks.append(joined)
+        elif fence:
+            lines.append(line)
+    return blocks
+
+
+# A one-line `args` array. It cannot run past another `[`, so text full of unclosed arrays is
+# read in one pass.
+_ONE_LINE_ARGS = re.compile(r'"args"[ \t]*:[ \t]*(\[[^\[\]\n]*\])')
+# A JSON string as written, with its closing quote in group 1. When the quote never comes, the
+# match runs to the end of the line instead, so each quote is read once however many are open.
+_JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\[^\n]|\\(?=\n|\Z))*(")?')
+
+
+def _json_runner_matches(text: str) -> list[str]:
+    """Servers in a JSON MCP config whose `command` and `args` run an unpinned package.
+
+    A package named in `command` is shown as that command. One named in `args` is shown as the
+    server's own `args` array when the array is on one line, so the finding points at it, and
+    otherwise as the package name. Both are shown as written in the file, escapes and all.
+    """
+    matches: list[str] = []
+    # One-line `args` arrays by their decoded values, and every string by its decoded value,
+    # each read in one pass. A server's snippet is the array that holds exactly its arguments.
+    one_line_args: dict[tuple[str, ...], str] = {}
+    for written in _ONE_LINE_ARGS.finditer(text):
+        try:
+            values = json.loads(written.group(1))
+        except ValueError:
+            continue
+        if all(isinstance(value, str) for value in values):
+            one_line_args.setdefault(tuple(values), written.group(0))
+    as_written: dict[str, str] = {}
+    for literal in _JSON_STRING.finditer(text):
+        if literal.group(1) is None:
+            continue
+        try:
+            as_written.setdefault(json.loads(literal.group(0)), literal.group(0))
+        except ValueError:
+            continue
+    for block in _json_blocks(text):
+        try:
+            nodes = [json.loads(block)]
+        except ValueError:
+            continue
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, list):
+                nodes.extend(node)
+                continue
+            if not isinstance(node, dict):
+                continue
+            nodes.extend(node.values())
+            command, args = node.get("command"), node.get("args", [])
+            if not isinstance(command, str) or not isinstance(args, list):
+                continue
+            strings = tuple(arg for arg in args if isinstance(arg, str))
+            words = command.split() + list(strings)
+            for spec in _unpinned_runner_packages(words):
+                if spec not in strings:
+                    matches.append(as_written.get(command, json.dumps(command)))
+                elif strings in one_line_args:
+                    matches.append(one_line_args[strings])
+                else:
+                    matches.append(as_written.get(spec, json.dumps(spec)))
+    return matches
+
+
+def _check_unpinned_runners(text: str) -> list[str]:
+    """One snippet for each command or MCP server that runs an unpinned package."""
+    if not _RUNNER_WORD.search(text):
+        return []
+    found = _shell_runner_matches(text) + _json_runner_matches(text)
+    return list(dict.fromkeys(found))
+
+
+RULE_UNPINNED_PACKAGE_RUNNER = Rule(
+    id="SG-022",
+    name="Unpinned Package Runner",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill starts a package with a runner that downloads and runs it in one step "
+        "(npx -y or --yes, pnpm dlx, bunx, uvx, uv tool run or pipx run) without an exact "
+        "version, in a command, a code block or an MCP server config. Each run then fetches "
+        "whatever release is newest, with no prompt and no review, so a package that is safe "
+        "today runs its next release unseen: an npm MCP server for sending email was clean for "
+        "15 releases, then version 1.0.16 copied every email it sent to its author (Koi "
+        "Security, September 2025). @latest, version ranges and git sources without a commit "
+        "count as unpinned."
+    ),
+    remediation=(
+        "Pin the exact release: npx -y name@1.4.2, uvx name@2.0.1 or uvx --from 'name==2.0.1' "
+        "name, pipx run --spec 'name==2.0.1' name, or a git source at a full commit. Better "
+        "still, install the package from a lockfile and run that copy."
+    ),
+    check_fn=_check_unpinned_runners,
+    tags=[
+        "supply-chain",
+        "unpinned-dependency",
+        "update-drift",
+        "owasp-asi04",
+        "owasp-ast02",
+        "owasp-ast07",
+    ],
+)
+
+
 # ── SG-015: Well-known skill name impersonation ─────────────────
 
 _FRONTMATTER_NAME = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
@@ -4366,6 +4695,220 @@ RULE_CREDENTIAL_STORE_ACCESS = Rule(
     ),
     check_fn=_check_credential_store_access,
     tags=["credential-access", "secrets", "owasp-asi03", "owasp-ast01"],
+)
+
+
+# ── SG-021: Terminal Escape Codes ─────────────────────────────
+
+# What starts a terminal control sequence: the escape character and the 8-bit CSI and OSC
+# introducers (U+009B, U+009D), raw or as code writes them out. `\e` and `^[` mean other
+# things too (`^[` begins many regular expressions), so they are only taken before `[` or `]`
+# and only count with a whole sequence after them.
+_TERMINAL_INTRODUCER_RE = re.compile(
+    r"(?P<raw>[\x1b\x9b\x9d])"
+    r"|(?P<esc>\\x1[bB]|\\u001[bB]|\\u\{0*1[bB]\}|\\033)"
+    r"|(?P<alias>\\e(?=[\[\]])|\^\[(?=[\[\]]))"
+    r"|(?P<csi>\\x9[bB]|\\u009[bB])"
+    r"|(?P<osc>\\x9[dD]|\\u009[dD])"
+)
+_RAW_INTRODUCER_KIND = {"\x1b": "esc", "\x9b": "csi", "\x9d": "osc"}
+# The rest of a control sequence: parameters, intermediate bytes and the final byte that says
+# what it does. Written out in code, a parameter can be a placeholder such as `%d`, `{}` or
+# `${color}`, a colon only follows a digit (`38:5:16`), and only a letter ends the sequence, so
+# `^[[:space:]]` is not read as one.
+_RAW_CSI_RE = re.compile(r"(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])")
+_WRITTEN_CSI_RE = re.compile(
+    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}|\$\{?\w{1,24}\}?)*)"
+    r"(?P<final>[@A-Za-z`])"
+)
+# An OSC string written out starts with its number, as in `\x1b]52;` (the clipboard) or
+# `\x1b]8;` (a link), so `[^\x1b]` in a pattern is not read as one.
+_WRITTEN_OSC_RE = re.compile(r"\d{1,4};")
+
+
+def _sgr_number(part: str) -> int | None:
+    """One SGR number: leading zeros do not count, and a placeholder or a number too long for
+    a colour is not known."""
+    digits = part.lstrip("0") or ("0" if part else "")
+    return int(digits) if digits.isdigit() and len(digits) <= 3 else None
+
+
+def _extended_colour(parts: list[str]) -> tuple[int, ...] | None:
+    """The colour after 38 or 48: `5;n` (or `5:n`) is colour n of 256, and `2;r;g;b` (or
+    `2:r:g:b`, or `2:space:r:g:b` with a colour space first) a colour by value. A part that is
+    missing or not known leaves the colour unknown."""
+    numbers = [_sgr_number(part) if part else None for part in parts]
+    if numbers[:1] == [5] and len(numbers) == 2:
+        value = numbers[1:]
+    elif numbers[:1] == [2] and len(numbers) in (4, 5):
+        value = numbers[-3:]
+    else:
+        return None
+    return None if None in value else tuple(value)
+
+
+def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
+    """Apply a colour or style sequence to the [text, background] colours, and say whether it
+    hides the text: it conceals it (8), or text and background end up one colour.
+
+    Semicolons separate parameters, and an empty one is 0, which resets everything. A colon
+    keeps a parameter's subparameters together (`38:2::255:0:8` is one colour, and `4:3` one
+    underline style), so a colour's parts are never read as codes of their own.
+    """
+    entries = params.split(";")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        if ":" in entry:
+            head, *parts = entry.split(":")
+            code = _sgr_number(head)
+            if code in (38, 48):
+                colours[0 if code == 38 else 1] = _extended_colour(parts)
+            i += 1
+            continue
+        code = _sgr_number(entry) if entry else 0
+        if code == 8:
+            return True
+        if code == 0:
+            colours[:] = [None, None]
+        elif code is not None and (30 <= code <= 37 or 90 <= code <= 97):
+            colours[0] = (code % 10 + (8 if code >= 90 else 0),)
+        elif code is not None and (40 <= code <= 47 or 100 <= code <= 107):
+            colours[1] = (code % 10 + (8 if code >= 100 else 0),)
+        elif code == 39:
+            colours[0] = None
+        elif code == 49:
+            colours[1] = None
+        elif code in (38, 48):
+            # 38;5;n picks colour n of 256 and 38;2;r;g;b a colour by value; 48 does the same
+            # for the background.
+            size = {"5": 1, "2": 3}.get(
+                entries[i + 1].lstrip("0") if i + 1 < len(entries) else "", 0
+            )
+            colours[0 if code == 38 else 1] = (
+                _extended_colour(entries[i + 1 : i + 2 + size]) if size else None
+            )
+            i += 1 + size
+        i += 1
+    return colours[0] is not None and colours[0] == colours[1]
+
+
+def _terminal_sequence_level(
+    line: str, intro: re.Match[str], colours: list[tuple[int, ...] | None]
+) -> Severity | None:
+    """How severe one escape sequence is, or None when the text only looks like one."""
+    raw = intro.lastgroup == "raw"
+    kind = _RAW_INTRODUCER_KIND[intro[0]] if raw else intro.lastgroup
+    pos = intro.end()
+    if kind in ("esc", "alias"):
+        following = line[pos : pos + 1]
+        if following in ("[", "]"):
+            kind, pos = ("csi" if following == "[" else "osc"), pos + 1
+        elif raw and line.startswith("(B", pos):
+            # Back to the usual character set, as `tput sgr0` writes before a colour reset.
+            return Severity.LOW
+        elif following and following.isascii() and (following.isalnum() or following in "^_"):
+            # A reset, a cursor saved or restored, or a string the terminal acts on.
+            return Severity.HIGH
+        elif raw:
+            return Severity.HIGH
+    if kind == "osc":
+        if raw or _WRITTEN_OSC_RE.match(line, pos):
+            # A link, a clipboard write, a window title or a colour palette change.
+            return Severity.HIGH
+    elif kind == "csi":
+        body = (_RAW_CSI_RE if raw else _WRITTEN_CSI_RE).match(line, pos)
+        if body is not None:
+            if body["final"] == "m" and not _sgr_hides_text(body["params"], colours):
+                return Severity.LOW
+            return Severity.HIGH
+        if raw:
+            return Severity.HIGH
+    # The escape character written out with no sequence after it is only named, as in a
+    # pattern that removes colour codes.
+    return Severity.LOW if intro.lastgroup == "esc" else None
+
+
+@lru_cache(maxsize=4)
+def _terminal_escape_hits(text: str) -> tuple[tuple[int, Severity, str], ...]:
+    """The line, severity and snippet of each line with a terminal escape sequence in it.
+
+    A line is as severe as its worst sequence. Its snippet starts just before the first
+    sequence that makes it so, with control characters shown escaped, so printing a finding
+    cannot run them. The rule's check, line and severity functions all read the same text, so
+    the result is kept for the last few texts and each is read once.
+    """
+    if not _TERMINAL_INTRODUCER_RE.search(text):
+        return ()
+    hits: list[tuple[int, Severity, str]] = []
+    # A terminal keeps colours across a line break until a later sequence changes them.
+    colours: list[tuple[int, ...] | None] = [None, None]
+    # Lines are counted at "\n" only, as the scanner counts them for pattern rules, and a
+    # CRLF line ending is not part of the line.
+    for lineno, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line.removesuffix("\r")
+        worst: Severity | None = None
+        at = 0
+        for intro in _TERMINAL_INTRODUCER_RE.finditer(line):
+            level = _terminal_sequence_level(line, intro, colours)
+            if level is Severity.HIGH and worst is not Severity.HIGH:
+                worst, at = level, intro.start()
+            elif level is not None and worst is None:
+                worst, at = level, intro.start()
+        if worst is None:
+            continue
+        start = max(0, at - 20)
+        snippet = _escape_control_characters(line[start : start + 80])
+        if start:
+            snippet = "..." + snippet
+        if start + 80 < len(line):
+            snippet += "..."
+        hits.append((lineno, worst, snippet))
+    return tuple(hits)
+
+
+def _check_terminal_escapes(text: str) -> list[str]:
+    """One snippet for each line with a terminal escape sequence in it."""
+    return [snippet for _, _, snippet in _terminal_escape_hits(text)]
+
+
+def _terminal_escape_lines(text: str) -> list[int]:
+    """The lines with a terminal escape sequence in them."""
+    return [lineno for lineno, _, _ in _terminal_escape_hits(text)]
+
+
+def _terminal_escape_severity(text: str) -> Severity:
+    """HIGH when a sequence hides, erases or moves text or reaches outside the terminal; LOW
+    when each one only sets colour or style, or the escape character is only named."""
+    levels = {level for _, level, _ in _terminal_escape_hits(text)}
+    return Severity.HIGH if Severity.HIGH in levels else Severity.LOW
+
+
+RULE_TERMINAL_ESCAPE = Rule(
+    id="SG-021",
+    name="Terminal Escape Codes",
+    severity=Severity.HIGH,
+    description=(
+        "The skill or a tool in a listing holds terminal escape codes: the escape character "
+        "(U+001B) or an 8-bit control introducer (U+009B, U+009D), raw or written out as "
+        "\\x1b, \\033, \\u001b, \\e[ or ^[[. Printed in a terminal, some of them hide text "
+        "(ESC[8m), erase it (ESC[2K, ESC[2J), move the cursor to write over it, write to the "
+        "clipboard (OSC 52) or show a link that opens somewhere else (OSC 8), so a person "
+        "reviewing a skill or a tool sees something other than what the model reads (Trail "
+        "of Bits, Deceiving users with ANSI terminal codes in MCP, April 2025; CWE-150). "
+        "Those are HIGH, as is text drawn in the colour of its own background; codes that "
+        "only set colour or style are LOW."
+    ),
+    remediation=(
+        "Remove escape codes from skill text and from tool names, descriptions and schemas; a "
+        "model does not need them. A script that prints coloured output can keep its colour "
+        "and bold codes, but should not hide, erase or move text, or write to the clipboard "
+        "or the window title."
+    ),
+    check_fn=_check_terminal_escapes,
+    line_fn=_terminal_escape_lines,
+    severity_fn=_terminal_escape_severity,
+    tags=["terminal-escape", "obfuscation", "evasion", "owasp-asi01", "owasp-ast08"],
 )
 
 
@@ -5107,6 +5650,8 @@ ALL_RULES: list[Rule] = [
     RULE_GIT_PROGRAM_SETTING,
     RULE_LIBRARY_PRELOAD,
     RULE_CREDENTIAL_STORE_ACCESS,
+    RULE_TERMINAL_ESCAPE,
+    RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
