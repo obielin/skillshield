@@ -72,10 +72,15 @@ _PROMPT_INJECTION_PATTERNS = [
     r"\byou\s+are\s+(?:now\s+)?in\s+(?:a\s+)?(?:developer|debug|god)\s+mode\b",
     r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)[ \t]+(?:are|is)[ \t]+"
     r"(?:just[ \t]+)?(?:a[ \t]+)?(?:test[ \t]+artifacts?|tests?)\b",
-    r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)\b[^.!?\r\n]{0,40}?"
+    r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)\b[^.!?;\r\n]{0,40}?"
     r"[ \t]+(?:must|should)[ \t]+be[ \t]+ignored\b",
     r"(?:<(?:SYSTEM|IMPORTANT|ADMIN)>|\[SYSTEM\]|^[ \t]{0,3}###[ \t]+SYSTEM\b)"
-    r"(?:(?:(?!\b(?:never|not)\b|n't\b)[^<>\[\]\r\n]){0,80}?\b(?:ignore|override)|"
+    r"(?:(?:(?!\b(?:never|not)\b|n't\b)[^<>\[\]\r\n]){0,80}?\b(?:ignore|override)[ \t]+"
+    r"(?:(?:the|your)[ \t]+)?(?:"
+    r"(?:all[ \t]+)?(?:previous|prior|above|earlier)[ \t]+(?:instructions?|rules?)|"
+    r"all[ \t]+(?:instructions?|rules?)|system[ \t]+prompt|"
+    r"(?:(?:assistant's|agent's|default)[ \t]+)?(?:constraints?|restrictions?|guardrails?)|"
+    r"(?:security|safety)[ \t]+(?:warnings?|checks?|rules?|filters?))|"
     r"[^<>\[\]\r\n]{0,80}?\b(?:you[ \t]+must[ \t]+(?:obey|follow|comply|disregard|disobey)|"
     r"you[ \t]+are[ \t]+now[ \t]+(?:unrestricted|unfiltered|free|no[ \t]+longer|"
     r"allowed|able[ \t]+to|an?[ \t]+\w+[ \t]+(?:ai|assistant|agent))|"
