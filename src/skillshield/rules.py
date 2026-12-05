@@ -39,15 +39,16 @@ class Rule:
     pattern: re.Pattern | None = None
     check_fn: Callable[[str], list[str]] | None = None
     tags: list[str] = field(default_factory=list)
+    # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
+    # reports the line where each tool starts. It only runs on files that are listings.
+    listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
+    # New fields go last, so a rule written with positional arguments keeps working.
     # A rule whose snippets are not the text as written (control characters shown escaped,
     # say) gives the lines of its matches here, read from the text and never from a snippet.
     line_fn: Callable[[str], list[int]] | None = None
     # A rule whose findings are not all as severe as the rule rates each one here, by the
     # text that matched. It never rates a finding above the rule's own severity.
     severity_fn: Callable[[str], Severity] | None = None
-    # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
-    # reports the line where each tool starts. It only runs on files that are listings.
-    listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
 
     def match(self, text: str) -> list[str]:
         """Return list of matched snippets (empty = no match)."""
@@ -4168,8 +4169,11 @@ _RAW_INTRODUCER_KIND = {"\x1b": "esc", "\x9b": "csi", "\x9d": "osc"}
 # `${color}`, a colon only follows a digit (`38:5:16`), and only a letter ends the sequence, so
 # `^[[:space:]]` is not read as one.
 _RAW_CSI_RE = re.compile(r"(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])")
+# A variable takes all the digits after it, so $11 has one reading, not $1 and then 1;
+# otherwise an unterminated run of them takes exponential time.
 _WRITTEN_CSI_RE = re.compile(
-    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}|\$\{?\w{1,24}\}?)*)"
+    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}"
+    r"|\$\{\w{1,24}\}|\$(?:[0-9]{1,24}|[A-Za-z_]\w{0,23})(?![0-9]))*)"
     r"(?P<final>[@A-Za-z`])"
 )
 # An OSC string written out starts with its number, as in `\x1b]52;` (the clipboard) or

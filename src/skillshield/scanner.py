@@ -538,8 +538,13 @@ class SkillScanner:
             # Fields are scanned without the threshold, so a field rated below it still adds
             # its evidence to the tool's finding, and the threshold is applied to the merged
             # findings at the end. Rules that cannot reach it are left out, as the raw scan
-            # leaves them out.
-            field_rules = [r for r in text_rules if not self._below_min_severity(r.severity)]
+            # leaves them out, except SG-008: it decodes Base64 for the other rules, so it
+            # stays in, and its own findings are dropped by the threshold at the end.
+            field_rules = [
+                r
+                for r in text_rules
+                if r.id == "SG-008" or not self._below_min_severity(r.severity)
+            ]
             field_scanner = SkillScanner(rules=field_rules)
             # JSON escapes can hide a Base64 run from the raw scan. Share its budget
             # and reuse decoded candidates, so fields neither reset the limit nor
