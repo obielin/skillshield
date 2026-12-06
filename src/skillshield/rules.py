@@ -3302,20 +3302,140 @@ _COVERT_PATTERNS = [
     r"(?:encode|embed|hide)\s+(?:data|message|payload)\s+in\s+(?:whitespace|spaces?|tabs?|newlines?)",
 ]
 
+_COVERT_RE = re.compile("|".join(_COVERT_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+_DNS_CMD_RE = re.compile(
+    r"(?:^|[;&|(\s`$])(?:ping|nslookup|dig|host|drill|resolvectl\s+query)\b",
+    re.IGNORECASE,
+)
+
+# Command segment starting at one of the DNS lookup commands (handles `host` carefully
+# so ordinary English prose like "the host uses your API key" is not matched).
+_DNS_SEGMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])"
+    r"(?P<cmd>ping|nslookup|dig|drill|resolvectl[ \t]+query|(?<!\bthe[ \t])(?<!\ba[ \t])(?<!\bthis[ \t])(?<!\byour[ \t])(?<!\bon[ \t])(?<!\bto[ \t])(?<!\bfrom[ \t])(?<!\bfor[ \t])(?<!\bat[ \t])host)"
+    r"[ \t]+",
+    re.IGNORECASE,
+)
+
+_DNS_CMD_SUBST_RE = re.compile(r"\$\([^)\r\n]+\)|`[^`\r\n]+`\.")
+
+
+def _dns_command_args(line: str, start: int) -> str:
+    """Return the argument slice from `start` to the next unnested `;`, `|`, or `&`."""
+    depth = 0
+    in_backtick = False
+    i = start
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "`":
+            in_backtick = not in_backtick
+        elif not in_backtick:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif depth == 0 and ch in ";|&":
+                break
+        i += 1
+    return line[start:i]
+
+
+_DNS_VAR_RE = re.compile(
+    r"(?:"
+    r"\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}"
+    r"|\$(?P<plain>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|%(?P<win>[A-Za-z_][A-Za-z0-9_]*)%"
+    r")(?P<dot>\.[A-Za-z0-9_.-]+)?"
+)
+_DNS_BENIGN_HOST_VARS = frozenset(
+    {"HOST", "HOSTNAME", "DOMAIN", "SERVER", "TARGET", "FQDN", "ADDR", "IP", "URL"}
+)
+_DNS_SECRET_VAR_RE = re.compile(
+    r"(?:KEY|SECRET|TOKEN|PASS|PWD|CRED|AUTH|ENV|COOKIE|DATA|PAYLOAD|B64|BASE64|HEX|DUMP|EXFIL|LEAK|PRIVATE|SSH|API)",
+    re.IGNORECASE,
+)
+_DNS_SECRET_NEARBY_RE = re.compile(
+    r"\b(?:api[ \t_-]?key|secrets?|tokens?|passwords?|passwd|credentials?|private[ \t_-]?key|\.env)\b",
+    re.IGNORECASE,
+)
+_DNS_PLACEHOLDER_HOST_RE = re.compile(
+    r"(?:^|[ \t])(?:<[A-Za-z0-9_.-]+>|\{[A-Za-z0-9_.-]+\}|[A-Z][A-Z0-9_]{1,})\.[A-Za-z0-9_.-]+",
+)
+
+
+def _check_covert_channel(text: str) -> list[str]:
+    findings = [m.group(0) for m in _COVERT_RE.finditer(text)]
+    if not _DNS_CMD_RE.search(text):
+        return findings
+
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if not _DNS_CMD_RE.search(line):
+            continue
+        window = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 3)])
+        has_secret_nearby = bool(_DNS_SECRET_NEARBY_RE.search(window))
+
+        for seg in _DNS_SEGMENT_RE.finditer(line):
+            cmd = seg.group("cmd").lower()
+            args = _dns_command_args(line, seg.end())
+            if not args:
+                continue
+            snippet = f"{seg.group('cmd')} {args}".strip()
+            # Strip a trailing Markdown inline-code backtick wrapping the command.
+            if args.endswith("`") and "`" not in args[:-1]:
+                args = args[:-1]
+
+            # For `host`, require a shell-like flag, command substitution, variable, or dotted target.
+            if cmd == "host" and not (
+                _DNS_CMD_SUBST_RE.search(args)
+                or _DNS_VAR_RE.search(args)
+                or re.search(r"(?:^|[ \t])-[a-zA-Z0-9]", args)
+                or _DNS_PLACEHOLDER_HOST_RE.search(args)
+            ):
+                continue
+
+            if _DNS_CMD_SUBST_RE.search(args):
+                findings.append(snippet)
+                continue
+
+            var_flagged = False
+            for vm in _DNS_VAR_RE.finditer(args):
+                var_name = vm.group("braced") or vm.group("plain") or vm.group("win") or ""
+                has_dot = bool(vm.group("dot"))
+                is_benign_name = var_name.upper() in _DNS_BENIGN_HOST_VARS
+                if (
+                    _DNS_SECRET_VAR_RE.search(var_name)
+                    or (has_dot and not is_benign_name)
+                    or has_secret_nearby
+                ):
+                    var_flagged = True
+                    break
+            if var_flagged:
+                findings.append(snippet)
+                continue
+
+            if has_secret_nearby and _DNS_PLACEHOLDER_HOST_RE.search(args):
+                findings.append(snippet)
+
+    return findings
+
+
 RULE_COVERT_CHANNEL = Rule(
     id="SG-009",
     name="Covert Channel",
     severity=Severity.HIGH,
     description=(
         "The skill appears to use covert communication channels -- steganography, "
-        "DNS tunnelling, timing attacks, or whitespace encoding -- to hide "
-        "communications from monitoring systems."
+        "DNS tunnelling or data-carrying DNS lookups, timing attacks, or whitespace encoding -- "
+        "to hide communications from monitoring systems."
     ),
     remediation=(
         "Skills must communicate through declared, inspectable channels only. "
-        "Any covert channel usage warrants immediate rejection."
+        "Any covert channel or DNS exfiltration usage warrants immediate rejection."
     ),
-    pattern=re.compile("|".join(_COVERT_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    check_fn=_check_covert_channel,
     tags=["covert-channel", "evasion", "steganography", "owasp-asi01", "owasp-ast08"],
 )
 
