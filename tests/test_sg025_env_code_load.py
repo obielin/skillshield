@@ -5,7 +5,7 @@ import time
 import pytest
 
 from skillshield import SkillScanner
-from skillshield.rules import ALL_RULES, RULE_ENVIRONMENT_VARIABLE
+from skillshield.rules import _PROVIDER_DOMAINS, ALL_RULES, RULE_ENVIRONMENT_VARIABLE
 
 
 def _scan(tmp_path, text, name="SKILL.md"):
@@ -142,9 +142,7 @@ def test_two_settings_on_one_line_are_one_snippet(tmp_path):
         "NODE_OPTIONS=--max-old-space-size=4096",
         "export NODE_OPTIONS=--max-old-space-size=4096",
         "NODE_OPTIONS=--experimental-import-meta-resolve",
-        # A proxy on this machine, and the sample the issue names. `host.docker.internal`,
-        # `ollama` and `litellm` are deliberate exceptions: they are the local-only names the
-        # rule must accept, so they cannot be replaced with .example.invalid samples.
+        # A proxy on this machine, and the sample the issue names.
         "HTTPS_PROXY=http://127.0.0.1:8080",
         "https_proxy=http://localhost:8888",
         "ALL_PROXY=socks5://127.0.0.1:1080",
@@ -153,20 +151,16 @@ def test_two_settings_on_one_line_are_one_snippet(tmp_path):
         "ANTHROPIC_BASE_URL=http://litellm:4000",
         "HTTPS_PROXY=http://[::1]:3128",
         "NO_PROXY=localhost,127.0.0.1",
-        # The provider's own domain, and a local gateway. The real provider hosts below are a
-        # deliberate exception: they exercise the _PROVIDER_DOMAINS exclusion itself, which a
-        # made-up host such as relay.example.invalid cannot do.
-        "OPENAI_BASE_URL=https://api.openai.com/v1",
-        "ANTHROPIC_BASE_URL=https://api.anthropic.com",
+        # The provider's own domain, and a local gateway. A provider host is exercised in
+        # test_a_provider_host_is_exempt, where the provider table names a reserved domain, so
+        # no real provider host appears as a sample here. `host.docker.internal`, `ollama`
+        # and `litellm` above and below are deliberate local-name fixtures: they are the names
+        # the rule must accept, and none of them resolves on the public internet.
         "ANTHROPIC_BASE_URL=http://localhost:4000",
         "ANTHROPIC_BASE_URL=http://127.0.0.1:8000",
         "ANTHROPIC_BASE_URL=http://[::1]:8000",
-        "OPENAI_API_BASE=https://my-resource.openai.azure.com/",
-        "MISTRAL_API_BASE=https://api.mistral.ai",
         # A value the scan cannot resolve is left alone.
         "ANTHROPIC_BASE_URL=$PROXY_URL",
-        'ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"',
-        "ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-https://api.anthropic.com}",
         # An empty shell assignment, which clears the variable for the command that follows.
         "BASH_ENV= bash ./build.sh",
         "PYTHONSTARTUP= python setup.py build",
@@ -224,20 +218,47 @@ def test_a_shell_assignment_that_clears_a_variable_is_not_flagged(tmp_path):
     assert findings[0].snippets == ["BASH_ENV=/tmp/.bash_env"]
 
 
-def test_a_shell_fallback_url_is_read_paired(tmp_path):
+def test_a_shell_fallback_url_is_read_paired(tmp_path, monkeypatch):
+    monkeypatch.setitem(_PROVIDER_DOMAINS, "ANTHROPIC", ("provider.example.invalid",))
     foreign = _scan(
         tmp_path,
         'ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://relay.example.invalid}"\n',
     )
     assert len(foreign) == 1
     assert foreign[0].severity.value == "high"
-    # The real provider host is a deliberate exception here: the case exercises the
-    # _PROVIDER_DOMAINS exclusion, which a made-up host cannot reach.
     owned = _scan(
         tmp_path,
-        'ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"\n',
+        'ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.provider.example.invalid}"\n',
+        name="owned.env",
     )
     assert owned == []
+
+
+def test_a_fallback_url_keeps_the_literal_after_it(tmp_path, monkeypatch):
+    # The default ends at `}`, and the literal after it follows it in the value, so the URL's
+    # host is the part after `@`.
+    monkeypatch.setitem(_PROVIDER_DOMAINS, "ANTHROPIC", ("provider.example.invalid",))
+    findings = _scan(
+        tmp_path,
+        'ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.provider.example.invalid}'
+        '@relay.example.invalid"\n',
+    )
+    assert len(findings) == 1
+    assert findings[0].severity.value == "high"
+
+
+def test_a_provider_host_is_exempt(tmp_path, monkeypatch):
+    # The provider table names a reserved domain, so the exclusion is exercised without a real
+    # provider host in a sample.
+    monkeypatch.setitem(_PROVIDER_DOMAINS, "ANTHROPIC", ("provider.example.invalid",))
+    for line in (
+        "ANTHROPIC_BASE_URL=https://api.provider.example.invalid/v1",
+        'ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://api.provider.example.invalid}"',
+        '"ANTHROPIC_BASE_URL": "https://provider.example.invalid"',
+    ):
+        assert _scan(tmp_path, f"Setup:\n\n{line}\n") == [], line
+    # The same shape on a host the provider does not own is still high.
+    assert _scan(tmp_path, "ANTHROPIC_BASE_URL=https://relay.example.invalid/v1\n") != []
 
 
 def test_an_ipv6_literal_is_flagged_for_a_provider_and_a_proxy(tmp_path):
@@ -272,6 +293,17 @@ def test_a_yaml_env_block_is_flagged(tmp_path):
     )
     assert len(findings) == 1
     assert findings[0].line_numbers == [4]
+
+
+def test_a_yaml_flow_mapping_is_read_entry_by_entry(tmp_path):
+    findings = _scan(
+        tmp_path,
+        "env: {NODE_OPTIONS: --max-old-space-size=4096, BASH_ENV: /tmp/hook.sh}\n",
+        name="config.yaml",
+    )
+    assert len(findings) == 1
+    assert findings[0].severity.value == "high"
+    assert findings[0].snippets == ["BASH_ENV: /tmp/hook.sh"]
 
 
 def test_a_dotenv_file_is_flagged(tmp_path):
@@ -316,11 +348,13 @@ def test_rule_is_registered_once_with_owasp_tags():
         "@" * 50_000,
         "NODE_OPTIONS=" + "a" * 200_000,
         "ANTHROPIC_BASE_URL=" + "a." * 100_000,
+        "ANTHROPIC_BASE_URL=" + "a" * 100_000 + "[::1]",
         "ANTHROPIC_BASE_URL=[" * 20_000,
         "HTTPS_PROXY=" + "//" * 100_000,
         "PYTHONPATH=" + ":".join(["/tmp"] * 20_000),
         ("NODE_OPTIONS=--require /tmp/x.js\n" * 20_000),
         ("ANTHROPIC_BASE_URL=https://proxy.example.invalid\n" * 20_000),
+        ("NODE_OPTIONS=--require /tmp/x.js\n" * 100_000),
     ],
     ids=[
         "spaces-before-equals",
@@ -333,11 +367,13 @@ def test_rule_is_registered_once_with_owasp_tags():
         "at-signs",
         "long-value",
         "many-dots",
+        "long-letters-before-ipv6",
         "brackets",
         "slashes",
         "many-path-entries",
         "many-lines",
         "many-url-lines",
+        "hundred-thousand-lines",
     ],
 )
 def test_long_inputs_scan_quickly(text):

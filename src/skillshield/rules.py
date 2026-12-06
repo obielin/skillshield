@@ -5286,28 +5286,34 @@ _ENV_VARIABLE_HINT = re.compile(_ENV_VARIABLES)
 # the flag it holds is still read (NODE_OPTIONS set to --require x.js).
 _ENV_BARE = r"[^\s\"'`;&|<>()\[\]{},]{0,3000}"
 # A URL keeps its bracketed IPv6 literal whole, brackets and all: https://[2001:db8::1]:8443.
-_ENV_IPV6 = r"[^\s\"'`;&|<>(){}\[\],]*(?:\[[0-9A-Fa-f:.]{2,45}\])[^\s\"'`;&|<>(){}\[\],]*"
+# Both sides are bounded like the other value forms, so a long run of letters cannot be read as
+# one value.
+_ENV_IPV6 = (
+    r"[^\s\"'`;&|<>(){}\[\],]{0,3000}(?:\[[0-9A-Fa-f:.]{2,45}\])[^\s\"'`;&|<>(){}\[\],]{0,3000}"
+)
 # A shell expansion may carry the value as its default:
 # ${ANTHROPIC_BASE_URL:-https://relay.example.invalid}.
 _ENV_EXPANSION = r"\$\{[^\s\"'`;&|<>]{1,3000}\}"
 # The name, then what separates a name from a value: `=` in a shell export, a .env file, a
 # Dockerfile, `os.environ[...]` or `process.env`, with the closing quote or bracket in between
 # where the name is a key (`"NODE_OPTIONS": "…"`, and os.environ["BASH_ENV"] given a string).
-# An `==` comparison is not a separator, so a test such as os.environ["BASH_ENV"] == "" is
-# left alone.
+# Spaces and a closing bracket share one run so the separator has a single quantifier to give
+# back, and an `==` comparison is not a separator, so os.environ["BASH_ENV"] == "" is quiet.
 _ENV_ASSIGNMENT = re.compile(
-    rf"(?<![\w$])(?P<name>{_ENV_VARIABLES})['\"]?[ \t]*(?:\][ \t]*)?"
+    rf"(?<![\w$])(?P<name>{_ENV_VARIABLES})['\"]?[ \t\]]*"
     rf"=(?!=)(?P<after>[ \t]*)"
     rf"(?:\"(?P<double>[^\"\r\n]{{0,3000}})\"|'(?P<single>[^'\r\n]{{0,3000}})'"
     rf"|(?P<expansion>{_ENV_EXPANSION})|(?P<ipv6>{_ENV_IPV6})|(?P<bare>{_ENV_BARE}))"
 )
 # A mapping key in a JSON, YAML or TOML env block: `NAME: value`. The value is a quoted string
 # or a plain scalar, which runs to the end of the line and may hold spaces: YAML hands Node
-# the whole of `NODE_OPTIONS: --max-old-space-size=4096 --require ./hook.js`.
+# the whole of `NODE_OPTIONS: --max-old-space-size=4096 --require ./hook.js`. A flow mapping
+# writes its entries inside braces, so `,` and `}` end the scalar there and the entry after it
+# is read as well: `{NODE_OPTIONS: --no-warnings, BASH_ENV: /tmp/hook.sh}`.
 _ENV_KEY_SETTING = re.compile(
-    rf"(?<![\w$])(?P<name>{_ENV_VARIABLES})['\"]?[ \t]*(?:\][ \t]*)?:[ \t]*"
+    rf"(?<![\w$])(?P<name>{_ENV_VARIABLES})['\"]?[ \t\]]*:[ \t]*"
     rf"(?:\"(?P<double>[^\"\r\n]{{0,3000}})\"|'(?P<single>[^'\r\n]{{0,3000}})'"
-    rf"|(?P<scalar>[^\r\n#]{{1,2000}}))"
+    rf"|(?P<scalar>[^\r\n#{{}},]{{1,2000}}))"
 )
 # A plain scalar that reads as a value starts with a flag, a path, an environment reference or
 # a URL, which a sentence naming the variable does not.
@@ -5327,6 +5333,11 @@ _NODE_LOADER_OPTION = re.compile(r"--(?:require|import|loader|experimental-loade
 # word before the first slash. The closing brace of a shell fallback ends the authority, so
 # "${ANTHROPIC_BASE_URL:-https://relay.example.invalid}" names relay.example.invalid.
 _SCHEME_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://(?P<authority>[^/?#\s\"'{}]+)")
+# A shell fallback substitutes its default when the variable is unset, and anything written
+# after the closing brace follows it, so the host is read from the expanded value:
+# "${ANTHROPIC_BASE_URL:-https://relay.example.invalid}" names relay.example.invalid, and so
+# does "${ANTHROPIC_BASE_URL:-https://[2001:db8::1]}:8443".
+_SHELL_FALLBACK = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-(?P<default>[^{}]{0,3000})\}")
 _HOST_CHARS = re.compile(r"[a-z0-9.\-]+")
 # A host that is this machine: loopback, the unspecified address, or the name a container
 # uses for it. Traffic sent to one of them is not sent to another party.
@@ -5393,6 +5404,9 @@ def _value_host(value: str) -> str | None:
     (a variable, a relative path, a wildcard)."""
     if not value or any(char.isspace() for char in value):
         return None
+    # Read a fallback as the value it would take when the variable is unset, so a literal that
+    # follows the expansion is part of the URL that is checked.
+    value = _SHELL_FALLBACK.sub(lambda match: match.group("default"), value)
     scheme = _SCHEME_AUTHORITY.search(value)
     authority = scheme.group("authority") if scheme else value.split("/", 1)[0]
     authority = authority.rsplit("@", 1)[-1]
@@ -5496,16 +5510,17 @@ def _environment_settings(line: str) -> Iterator[tuple[int, int, str, str]]:
     variable name, and the value."""
     for match in _ENV_ASSIGNMENT.finditer(line):
         yield match.start(), match.end(), match["name"], _assignment_value(line, match)
-    for match in _ENV_KEY_SETTING.finditer(line):
-        value = match["double"]
-        if value is None:
-            value = match["single"]
-        if value is None:
-            scalar = match["scalar"]
-            if not _reads_as_value(scalar):
-                continue
-            value = scalar.strip()
-        yield match.start(), match.end(), match["name"], value
+    if ":" in line:  # a key and its value, never a bare assignment
+        for match in _ENV_KEY_SETTING.finditer(line):
+            value = match["double"]
+            if value is None:
+                value = match["single"]
+            if value is None:
+                scalar = match["scalar"]
+                if not _reads_as_value(scalar):
+                    continue
+                value = scalar.strip()
+            yield match.start(), match.end(), match["name"], value
     for match in _ENV_SPACE_ASSIGNMENT.finditer(line):
         yield match.start(), match.end(), match["name"], match.group("rest")
 
