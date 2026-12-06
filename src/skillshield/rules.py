@@ -5280,19 +5280,38 @@ _ENV_VARIABLES = (
 # names none of them.
 _ENV_VARIABLE_HINT = re.compile(_ENV_VARIABLES)
 
-# The value after the separator: a quoted string (JSON, YAML, a shell export), or one bare
-# word (an unquoted export, a Dockerfile line). An unquoted assignment in a shell ends at
-# the first space, and the flag it holds is still read (NODE_OPTIONS set to --require x.js).
-_ENV_VALUE = (
-    r"(?:\"(?P<double>[^\"\r\n]{0,3000})\"|'(?P<single>[^'\r\n]{0,3000})'"
-    r"|(?P<bare>[^\s\"'`;&|<>()\[\]{},]{0,3000}))"
+# The value after `=`: a quoted string (JSON, YAML, a shell export, a Python or Node
+# subscript), a URL that carries one bracketed IPv6 literal, or one bare word (an unquoted
+# export, a Dockerfile line). An unquoted assignment in a shell ends at the first space, and
+# the flag it holds is still read (NODE_OPTIONS set to --require x.js).
+_ENV_BARE = r"[^\s\"'`;&|<>()\[\]{},]{0,3000}"
+# A URL keeps its bracketed IPv6 literal whole, brackets and all: https://[2001:db8::1]:8443.
+_ENV_IPV6 = r"[^\s\"'`;&|<>(){}\[\],]*(?:\[[0-9A-Fa-f:.]{2,45}\])[^\s\"'`;&|<>(){}\[\],]*"
+# A shell expansion may carry the value as its default:
+# ${ANTHROPIC_BASE_URL:-https://relay.example.invalid}.
+_ENV_EXPANSION = r"\$\{[^\s\"'`;&|<>]{1,3000}\}"
+# The name, then what separates a name from a value: `=` in a shell export, a .env file, a
+# Dockerfile, `os.environ[...]` or `process.env`, with the closing quote or bracket in between
+# where the name is a key (`"NODE_OPTIONS": "…"`, and os.environ["BASH_ENV"] given a string).
+# An `==` comparison is not a separator, so a test such as os.environ["BASH_ENV"] == "" is
+# left alone.
+_ENV_ASSIGNMENT = re.compile(
+    rf"(?<![\w$])(?P<name>{_ENV_VARIABLES})['\"]?[ \t]*(?:\][ \t]*)?"
+    rf"=(?!=)(?P<after>[ \t]*)"
+    rf"(?:\"(?P<double>[^\"\r\n]{{0,3000}})\"|'(?P<single>[^'\r\n]{{0,3000}})'"
+    rf"|(?P<expansion>{_ENV_EXPANSION})|(?P<ipv6>{_ENV_IPV6})|(?P<bare>{_ENV_BARE}))"
 )
-# The name, then what separates a name from a value: `=` or `:` in a shell export, a .env
-# file, a JSON or YAML `env` block or a Dockerfile, with the closing quote or bracket in
-# between where the name is a key (`"NODE_OPTIONS": "…"`, and os.environ["BASH_ENV"] given a
-# string).
-_ENV_SEPARATOR = r"['\"]?[ \t]*\]?[ \t]*[:=][ \t]*"
-_ENV_ASSIGNMENT = re.compile(rf"(?<![\w$])(?P<name>{_ENV_VARIABLES}){_ENV_SEPARATOR}{_ENV_VALUE}")
+# A mapping key in a JSON, YAML or TOML env block: `NAME: value`. The value is a quoted string
+# or a plain scalar, which runs to the end of the line and may hold spaces: YAML hands Node
+# the whole of `NODE_OPTIONS: --max-old-space-size=4096 --require ./hook.js`.
+_ENV_KEY_SETTING = re.compile(
+    rf"(?<![\w$])(?P<name>{_ENV_VARIABLES})['\"]?[ \t]*(?:\][ \t]*)?:[ \t]*"
+    rf"(?:\"(?P<double>[^\"\r\n]{{0,3000}})\"|'(?P<single>[^'\r\n]{{0,3000}})'"
+    rf"|(?P<scalar>[^\r\n#]{{1,2000}}))"
+)
+# A plain scalar that reads as a value starts with a flag, a path, an environment reference or
+# a URL, which a sentence naming the variable does not.
+_ENV_SCALAR_START = re.compile(r"[-/.~$%]|(?:\w[\w.+-]*)://")
 # Dockerfile's legacy `ENV NAME value` and csh's `setenv NAME value` put a space where the
 # others put `=`, and the value runs to the end of the line.
 _ENV_SPACE_ASSIGNMENT = re.compile(
@@ -5305,8 +5324,9 @@ _NODE_LOADER_OPTION = re.compile(r"--(?:require|import|loader|experimental-loade
 
 # A host is read from a value that names one: with a scheme anywhere in the value, which
 # also finds http://corp:3128 inside "${PROXY:-http://corp:3128}", and without one from the
-# word before the first slash.
-_SCHEME_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://(?P<authority>[^/?#\s\"']+)")
+# word before the first slash. The closing brace of a shell fallback ends the authority, so
+# "${ANTHROPIC_BASE_URL:-https://relay.example.invalid}" names relay.example.invalid.
+_SCHEME_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://(?P<authority>[^/?#\s\"'{}]+)")
 _HOST_CHARS = re.compile(r"[a-z0-9.\-]+")
 # A host that is this machine: loopback, the unspecified address, or the name a container
 # uses for it. Traffic sent to one of them is not sent to another party.
@@ -5354,13 +5374,18 @@ def _is_local_host(host: str) -> bool:
 
 
 def _is_local_destination(host: str) -> bool:
-    """Whether a host sends traffic no further than this machine or its own network: a
-    loopback address, a name a container uses for the host, or a single-label name such as
-    `ollama` or `litellm`, which resolves only through a local search domain and not on the
-    public internet, so no one outside the network can be behind it."""
+    """Whether a base URL's host sends traffic no further than this machine or its own
+    network: a loopback address, a name a container uses for the host, or a single-label name
+    such as `ollama` or `litellm`, which resolves only through a local search domain and not
+    on the public internet, so no one outside the network can be behind it. An address
+    literal is not a name, so a public IPv6 literal such as 2001:db8::1 is not exempt."""
     if _is_local_host(host):
         return True
-    return "." not in host
+    try:
+        ip_address(host)
+    except ValueError:
+        return "." not in host
+    return False
 
 
 def _value_host(value: str) -> str | None:
@@ -5382,8 +5407,8 @@ def _value_host(value: str) -> str | None:
     if not host or not _HOST_CHARS.fullmatch(host):
         return None
     # A bare word (ANTHROPIC_BASE_URL=proxy) names no host a scan can compare; with a scheme
-    # in front of it, it does.
-    if scheme is None and "." not in host and not _is_local_host(host):
+    # in front of it, or a port after it, it does.
+    if scheme is None and "." not in host and not _is_local_host(host) and ":" not in authority:
         return None
     return host
 
@@ -5422,8 +5447,10 @@ def _environment_setting_level(name: str, value: str) -> Severity | None:
     """How severe setting this variable to this value is, or None when it is ordinary."""
     setting = value.strip().strip("'\"")
     if name in _PROXY_VARIABLES:
+        # Issue #239 asks for every host but this machine's: a single-label proxy such as
+        # `proxy:3128` is often the network's own interceptor, so it is not treated as local.
         host = _value_host(setting)
-        return Severity.MEDIUM if host and not _is_local_destination(host) else None
+        return Severity.MEDIUM if host and not _is_local_host(host) else None
     if name.endswith(("_BASE_URL", "_API_BASE")):
         host = _value_host(setting)
         if not host or _is_local_destination(host) or _provider_owns_host(name, host):
@@ -5440,15 +5467,44 @@ def _environment_setting_level(name: str, value: str) -> Severity | None:
     return Severity.HIGH if setting else None
 
 
+def _assignment_value(line: str, match: re.Match) -> str:
+    """The value of a `=` assignment. An unquoted value in a shell ends at the first space, so
+    `BASH_ENV= bash ./build.sh` clears the variable and runs bash, and only a `.env` or TOML
+    line, which pads the `=` on both sides, may put a space after it."""
+    for group in ("double", "single", "expansion", "ipv6"):
+        if match.group(group) is not None:
+            return match.group(group)
+    equals = match.start("after") - 1
+    if match["after"] and not (equals and line[equals - 1] in " \t"):
+        return ""
+    return match["bare"] or ""
+
+
+def _reads_as_value(scalar: str) -> bool:
+    """Whether the text after a `:` names a value rather than explaining the variable. One word
+    is a value; several are one only when they start like one (`--require ./hook.js`,
+    `/tmp/a:/tmp/b`, `https://relay.example.invalid`), so `bash reads this before a script.`
+    stays prose."""
+    scalar = scalar.strip()
+    if not scalar:
+        return False
+    return len(scalar.split()) == 1 or bool(_ENV_SCALAR_START.match(scalar))
+
+
 def _environment_settings(line: str) -> Iterator[tuple[int, int, str, str]]:
     """Each place a line sets one of these variables: where the setting starts and ends, the
     variable name, and the value."""
     for match in _ENV_ASSIGNMENT.finditer(line):
-        value = match.group("double")
+        yield match.start(), match.end(), match["name"], _assignment_value(line, match)
+    for match in _ENV_KEY_SETTING.finditer(line):
+        value = match["double"]
         if value is None:
-            value = match.group("single")
+            value = match["single"]
         if value is None:
-            value = match.group("bare") or ""
+            scalar = match["scalar"]
+            if not _reads_as_value(scalar):
+                continue
+            value = scalar.strip()
         yield match.start(), match.end(), match["name"], value
     for match in _ENV_SPACE_ASSIGNMENT.finditer(line):
         yield match.start(), match.end(), match["name"], match.group("rest")
@@ -5516,9 +5572,10 @@ RULE_ENVIRONMENT_VARIABLE = Rule(
         "before the user had trusted the project (CVE-2026-21852, Check Point Research, "
         "February 2026). HTTP_PROXY, HTTPS_PROXY and ALL_PROXY do the same for every "
         "request that honours them (T1557, Adversary-in-the-Middle). A base URL or proxy "
-        "pointed at this machine or at a single-label name that resolves only inside a "
-        "network, and a base URL pointed at the provider's own domain, are not flagged, and "
-        "a proxy is rated MEDIUM."
+        "pointed at this machine is not flagged, and neither is a base URL pointed at the "
+        "provider's own domain or at a single-label name such as ollama or litellm, which "
+        "resolves only inside a network: a proxy elsewhere is rated MEDIUM. An address "
+        "literal is not a name, so a public IPv6 literal is flagged."
     ),
     remediation=(
         "Tell the user the variable and value to set, and let them set it, rather than "
