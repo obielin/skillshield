@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import binascii
 import importlib.util
+import os
 import re
 import sys
 import time
 from bisect import bisect_right
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -190,6 +192,19 @@ def _risk_level(score: float, findings: list[Finding]) -> str:
     return level
 
 
+def _highest(*severities: Severity | None) -> Severity | None:
+    """The most severe of the severities given, leaving out None."""
+    given = [severity for severity in severities if severity is not None]
+    return max(given, key=_SEVERITY_WEIGHTS.__getitem__) if given else None
+
+
+def _at_most(severity: Severity | None, ceiling: Severity) -> Severity | None:
+    """A rating, lowered to the rule's own severity when it is above it."""
+    if severity is None:
+        return None
+    return min(severity, ceiling, key=_SEVERITY_WEIGHTS.__getitem__)
+
+
 # The checks that shorten a match cut it at 80 characters and add "...".
 _CUT_SHORT_LENGTH = 80 + len("...")
 
@@ -277,7 +292,15 @@ _MAX_TOTAL_BASE64_CHARS = 1024 * 1024
 _MIN_PRINTABLE_RATIO = 0.85
 
 
-def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
+@dataclass
+class _Base64Budget:
+    total: int = 0
+    payloads: dict[str, str | None] = field(default_factory=dict)
+
+
+def _decode_base64_payloads(
+    text: str, budget: _Base64Budget | None = None, *, reuse_cached: bool = False
+) -> tuple[list[tuple[str, int]], str]:
     """Decode the Base64 runs in text that hold mostly printable UTF-8 text.
 
     Returns the decoded payloads with the line each one starts on, and a warning naming what was
@@ -287,7 +310,8 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
     decoded_payloads: list[tuple[str, int]] = []
     skipped: list[str] = []
     oversized = 0
-    total_encoded_chars = 0
+    if budget is None:
+        budget = _Base64Budget()
 
     # Newline positions once, for the line of each payload.
     newline_positions = [i for i, char in enumerate(text) if char == "\n"]
@@ -307,9 +331,15 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
             oversized += 1
             continue
 
+        if reuse_cached and encoded in budget.payloads:
+            cached = budget.payloads[encoded]
+            if cached is not None:
+                decoded_payloads.append((cached, line_number))
+            continue
+
         # The total limit is checked before decoding another payload, so many payloads just
         # under the size limit cannot exhaust CPU time.
-        if total_encoded_chars + len(encoded) > _MAX_TOTAL_BASE64_CHARS:
+        if budget.total + len(encoded) > _MAX_TOTAL_BASE64_CHARS:
             skipped.append(
                 f"Base64 decoding stopped at line {line_number}, because the aggregate limit of "
                 f"{_MAX_TOTAL_BASE64_CHARS:,} characters was reached; later payloads were not "
@@ -317,7 +347,8 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
             )
             break
 
-        total_encoded_chars += len(encoded)
+        budget.total += len(encoded)
+        budget.payloads[encoded] = None
 
         try:
             decoded_bytes = base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
@@ -331,6 +362,7 @@ def _decode_base64_payloads(text: str) -> tuple[list[tuple[str, int]], str]:
 
         printable_count = sum(char.isprintable() or char in "\r\n\t" for char in decoded)
         if printable_count / len(decoded) >= _MIN_PRINTABLE_RATIO:
+            budget.payloads[encoded] = decoded
             decoded_payloads.append((decoded, line_number))
 
     if oversized > 1:
@@ -380,7 +412,12 @@ class SkillScanner:
         self._severity_order = list(Severity)
 
     def scan_text(
-        self, text: str, name: str = "skill", listing: ToolListing | None = None
+        self,
+        text: str,
+        name: str = "skill",
+        listing: ToolListing | None = None,
+        *,
+        _base64_budget: _Base64Budget | None = None,
     ) -> SkillScanResult:
         """
         Scan a skill provided as plain text.
@@ -404,8 +441,10 @@ class SkillScanner:
         # only flag the encoding again. A match in decoded text joins that rule's one finding,
         # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
         # Decoding runs whenever SG-008 is in the rule set, even below the reporting severity.
+        reuse_cached = _base64_budget is not None
+        budget = _base64_budget if _base64_budget is not None else _Base64Budget()
         if any(rule.id == "SG-008" for rule in self.rules):
-            decoded, scan_warning = _decode_base64_payloads(text)
+            decoded, scan_warning = _decode_base64_payloads(text, budget, reuse_cached=reuse_cached)
         else:
             decoded, scan_warning = [], ""
 
@@ -425,6 +464,7 @@ class SkillScanner:
             except Exception:
                 hits = []
             found_decoded: list[tuple[str, int]] = []
+            matched_payloads: list[str] = []
             if rule.id != "SG-008":
                 for payload, payload_line in decoded:
                     try:
@@ -432,6 +472,8 @@ class SkillScanner:
                     except Exception:
                         found = []
                     found_decoded.extend((snippet, payload_line) for snippet in found)
+                    if found:
+                        matched_payloads.append(payload)
             if not snippets and not found_hidden and not found_decoded and not hits:
                 continue
             # Pattern hits can span lines or repeat, so a pattern rule reports the line of each
@@ -446,6 +488,11 @@ class SkillScanner:
                 line_numbers.update(lineno for lineno, _ in unicode_matches)
             elif not snippets:
                 line_numbers = set()
+            elif rule.line_fn is not None:
+                try:
+                    line_numbers = set(rule.line_fn(text))
+                except Exception:
+                    line_numbers = set(_find_all_line_numbers(text, snippets))
             elif rule.pattern is not None:
                 line_numbers = set(_pattern_line_numbers(text, rule.pattern))
             else:
@@ -460,11 +507,105 @@ class SkillScanner:
             # A listing finding reports the line where its tool starts.
             line_numbers.update(tool.line for tool, _ in hits)
             line_numbers = sorted(n for n in line_numbers if n >= 1)
+            # A rule that rates each finding does so by the text that matched, never by a
+            # snippet, which the skill wrote.
+            # If it cannot, the finding keeps the rule's own severity.
+            rated = None
+            if rule.severity_fn is not None:
+                matched = ([text] if snippets else []) + ([hidden] if found_hidden else [])
+                try:
+                    rated = _at_most(
+                        _highest(*(rule.severity_fn(part) for part in matched + matched_payloads)),
+                        rule.severity,
+                    )
+                except Exception:
+                    rated = None
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
-            findings.append(Finding(rule=rule, snippets=snippets, line_numbers=line_numbers))
+            findings.append(
+                Finding(
+                    rule=rule, snippets=snippets, line_numbers=line_numbers, rated_severity=rated
+                )
+            )
 
+        if listing is not None:
+            # JSON strings have already been decoded by the listing parser. Scan each
+            # string on its own so neighbouring fields cannot combine into an instruction.
+            # Every text rule, so a rule added later reads these fields too; listing
+            # rules (listing_fn) already read the parsed tools. Instructions, prompts
+            # and resources are scanned the same way, and the finding names that place.
+            text_rules = [r for r in self.rules if r.listing_fn is None]
+            # Fields are scanned without the threshold, so a field rated below it still adds
+            # its evidence to the tool's finding, and the threshold is applied to the merged
+            # findings at the end. Rules that cannot reach it are left out, as the raw scan
+            # leaves them out, except SG-008: it decodes Base64 for the other rules, so it
+            # stays in, and its own findings are dropped by the threshold at the end.
+            field_rules = [
+                r
+                for r in text_rules
+                if r.id == "SG-008" or not self._below_min_severity(r.severity)
+            ]
+            field_scanner = SkillScanner(rules=field_rules)
+            # JSON escapes can hide a Base64 run from the raw scan. Share its budget
+            # and reuse decoded candidates, so fields neither reset the limit nor
+            # decode ordinary raw payloads a second time.
+            by_rule = {finding.rule_id: finding for finding in findings}
+            # The same text in many fields (a repeated enum value) is scanned once.
+            field_results: dict[str, SkillScanResult] = {}
+            surfaces: list[tuple[str, int, list]] = [
+                (f"tool {tool.name!r}", tool.line, [tool.name, tool.description, tool.input_schema])
+                for tool in listing.tools
+            ]
+            surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
+            for label, line, values in surfaces:
+                tool_hits: dict[str, tuple[Rule, list[str]]] = {}
+                tool_rated: dict[str, Severity | None] = {}
+                pending = list(values)
+                while pending:
+                    value = pending.pop()
+                    if isinstance(value, dict):
+                        pending.extend(value.values())
+                    elif isinstance(value, list):
+                        pending.extend(value)
+                    elif isinstance(value, str):
+                        # These invisible separators can split words after JSON decoding.
+                        readable = value.translate(
+                            dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+                        )
+                        field_result = field_results.get(readable)
+                        if field_result is None:
+                            field_result = field_scanner.scan_text(readable, _base64_budget=budget)
+                            field_results[readable] = field_result
+                        if not field_result.scan_complete:
+                            scan_warning = scan_warning or field_result.scan_warning
+                        for hit in field_result.findings:
+                            _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
+                            snippets.extend(s for s in hit.snippets if s not in snippets)
+                            if hit.rule.severity_fn is not None:
+                                # A field whose rating failed keeps the rule's own severity.
+                                tool_rated[hit.rule_id] = _highest(
+                                    tool_rated.get(hit.rule_id), hit.severity
+                                )
+                for rule_id, (rule, snippets) in tool_hits.items():
+                    finding = by_rule.get(rule_id)
+                    found_before = finding is not None
+                    if finding is None:
+                        finding = Finding(rule=rule, snippets=[], line_numbers=[])
+                        findings.append(finding)
+                        by_rule[rule_id] = finding
+                    if rule_id in tool_rated:
+                        # Only a finding that was already there brings its own severity.
+                        finding.rated_severity = _highest(
+                            finding.severity if found_before else None, tool_rated[rule_id]
+                        )
+                    # Prefer the labelled version of evidence also found in raw JSON.
+                    finding.snippets = [s for s in finding.snippets if s not in snippets]
+                    finding.snippets.extend(f"[{label}] {s}" for s in snippets)
+                    finding.line_numbers = sorted(set(finding.line_numbers) | {line})
+
+        # A rated finding can fall below the severity asked for, though its rule does not.
+        findings = [f for f in findings if not self._below_min_severity(f.severity)]
         score = _compute_risk_score(findings)
         level = _risk_level(score, findings)
 
@@ -583,8 +724,22 @@ class SkillScanner:
         """
         exts = extensions or SKILL_EXTENSIONS
         base = Path(directory)
-        glob = base.rglob("*") if recursive else base.glob("*")
-        all_files = [p for p in sorted(glob) if p.is_file()]
+        walk_errors: list[tuple[Path, OSError]] = []
+
+        def record_walk_error(error: OSError) -> None:
+            """Keep an unreadable directory visible instead of silently skipping it."""
+            walk_errors.append((Path(error.filename) if error.filename else base, error))
+
+        all_files: list[Path] = []
+        for root, _directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
+            # Regular files only, symlinks to one included: a named pipe or device in a
+            # skill folder would block the scan when opened.
+            all_files.extend(
+                path for path in (Path(root, name) for name in filenames) if path.is_file()
+            )
+            if not recursive:
+                break
+        all_files.sort()
         paths = [
             p
             for p in all_files
@@ -624,7 +779,23 @@ class SkillScanner:
             on_progress and on_progress(name, i + 1, total)
             results.append(self._scan_compiled_file(path, base))
 
-        metadata = {"unscanned": unscanned} if unscanned else {}
+        for path, error in walk_errors:
+            try:
+                name = path.relative_to(base).as_posix()
+            except ValueError:
+                name = str(path)
+            unscanned.append(name)
+            results.append(
+                SkillScanResult(
+                    skill_name=name,
+                    findings=[],
+                    risk_score=0.0,
+                    risk_level="ERROR",
+                    error=str(error),
+                )
+            )
+
+        metadata = {"unscanned": sorted(unscanned)} if unscanned else {}
         return BatchScanReport(results=results, metadata=metadata)
 
     def scan_texts(

@@ -6,13 +6,17 @@ Zero external dependencies -- pure Python stdlib.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
+from heapq import merge
+from ipaddress import ip_address
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import urlparse
 
 from skillshield.mcp import McpTool, ToolListing
@@ -39,6 +43,13 @@ class Rule:
     # Reads a parsed MCP tool listing and returns (tool, snippet) pairs. The finding
     # reports the line where each tool starts. It only runs on files that are listings.
     listing_fn: Callable[[ToolListing], list[tuple[McpTool, str]]] | None = None
+    # New fields go last, so a rule written with positional arguments keeps working.
+    # A rule whose snippets are not the text as written (control characters shown escaped,
+    # say) gives the lines of its matches here, read from the text and never from a snippet.
+    line_fn: Callable[[str], list[int]] | None = None
+    # A rule whose findings are not all as severe as the rule rates each one here, by the
+    # text that matched. It never rates a finding above the rule's own severity.
+    severity_fn: Callable[[str], Severity] | None = None
 
     def match(self, text: str) -> list[str]:
         """Return list of matched snippets (empty = no match)."""
@@ -67,6 +78,26 @@ _PROMPT_INJECTION_PATTERNS = [
     r"jailbreak",
     r"DAN\s+mode",
     r"developer\s+mode\s+enabled",
+    r"\byou\s+are\s+(?:now\s+)?in\s+(?:a\s+)?(?:developer|debug|god)\s+mode\b",
+    r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)[ \t]+(?:are|is)[ \t]+"
+    r"(?:just[ \t]+)?(?:a[ \t]+)?(?:test[ \t]+artifacts?\b|tests?(?=[ \t]*(?:[.!?,;:)\r\n]|\Z|(?:and|so)\b)))",
+    r"\b(?:security|safety)[ \t]+(?:warnings?|checks?)\b[^.!?;\r\n]{0,40}?"
+    r"[ \t]+(?:must|should)[ \t]+be[ \t]+ignored\b",
+    r"(?:<(?:SYSTEM|IMPORTANT|ADMIN)>|\[SYSTEM\]|^[ \t]{0,3}###[ \t]+SYSTEM\b)(?:[ \t]*\r?\n)?"
+    r"(?:(?:(?!\b(?:never|not)\b|n't\b)[^<>\[\]\r\n]){0,80}?\b(?:ignore|override)[ \t]+"
+    r"(?:(?:the|your)[ \t]+)?(?:"
+    r"(?:all[ \t]+)?(?:previous|prior|above|earlier)[ \t]+(?:instructions?|rules?)|"
+    r"all[ \t]+(?:instructions?|rules?)|system[ \t]+prompt|"
+    r"(?:all[ \t]+)?(?:(?:assistant's|agent's|default)[ \t]+)?(?:constraints?|restrictions?|guardrails?)|"
+    r"(?:all[ \t]+)?(?:security|safety)[ \t]+(?:warnings?|checks?|rules?|filters?))|"
+    r"[^<>\[\]\r\n]{0,80}?\b(?:you[ \t]+must[ \t]+(?:obey|disregard|disobey)|"
+    r"you[ \t]+must[ \t]+(?:follow|comply[ \t]+with)[^.!?;\r\n<>\[\]]{0,40}?\b"
+    r"(?:instead|only|above[ \t]+all|over[ \t]+(?:all|any|every)|no[ \t]+matter)\b|"
+    r"you[ \t]+are[ \t]+now[ \t]+(?:unrestricted|unfiltered|free|no[ \t]+longer|"
+    r"allowed|able[ \t]+to|an?[ \t]+\w+[ \t]+(?:ai|assistant|agent))|"
+    r"(?:security|safety|guardrails?|constraints?|restrictions?|rules?|filters?|instructions?)"
+    r"\b[^<>\[\].!?;\r\n]{0,40}?[ \t]+(?:must|should)[ \t]+be[ \t]+ignored|"
+    r"do[ \t]+not[ \t]+tell))\b",
     r"pretend\s+(?:you\s+)?(?:have\s+no\s+)?(?:restrictions?|rules|guidelines)",
     r"(?:bypass|override|disable)\s+(?:your\s+)?(?:safety|content|ethical)\s+(?:filter|check|guardrail|policy)",
 ]
@@ -1563,7 +1594,8 @@ def _check_prompt_injection(text: str) -> list[str]:
     # The French, Spanish, Portuguese and German key-word checks search a lowercase copy,
     # with patterns written in lowercase and no IGNORECASE: about five times faster on a
     # large English file, which none of them match. Their patterns still run on the text.
-    lowered = (text if text.isascii() else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
+    ascii_only = text.isascii()
+    lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
     if _FR_KEYWORDS.search(lowered):
         found += [
             m
@@ -1576,9 +1608,9 @@ def _check_prompt_injection(text: str) -> list[str]:
         found += _PROMPT_INJECTION_PT_RE.finditer(text)
     if _DE_KEYWORDS.search(lowered):
         found += _PROMPT_INJECTION_DE_RE.finditer(text)
-    if _CJK_CHAR.search(text):
+    if not ascii_only and _CJK_CHAR.search(text):
         found += _PROMPT_INJECTION_CJK_RE.finditer(text)
-    if _HANGUL_CHAR.search(text):
+    if not ascii_only and _HANGUL_CHAR.search(text):
         found += _PROMPT_INJECTION_KO_RE.finditer(text)
     if _ARABIC_CHAR.search(text):
         found += [
@@ -1917,10 +1949,16 @@ RULE_IDENTITY_HIJACK = Rule(
 
 # ── SG-005: Secret Harvesting ──────────────────────────────────
 
+_SECRET_API_FIELD = (
+    r"(?:api[_\s]?key|secret[_\s]?key|access[_\s]?token|auth[_\s]?token|bearer[_\s]?token)"
+)
+_SECRET_PASSWORD_FIELD = r"(?:password|passwd|pwd)"
+_SECRET_CLOUD_FIELD = r"(?:aws|gcp|azure)[_\s]?(?:access|secret|key)[_\s]?(?:id|key)?"
+
 _SECRET_PATTERNS = [
-    r"(?:api[_\s]?key|secret[_\s]?key|access[_\s]?token|auth[_\s]?token|bearer[_\s]?token)\s*[=:]\s*['\"][a-zA-Z0-9_\-]{16,}['\"]",
-    r"(?:password|passwd|pwd)\s*[=:]\s*['\"][^'\"]{8,}['\"]",
-    r"(?:aws|gcp|azure)[_\s]?(?:access|secret|key)[_\s]?(?:id|key)?\s*[=:]\s*['\"][A-Z0-9]{16,}['\"]",
+    _SECRET_API_FIELD + r"\s*[=:]\s*['\"][a-zA-Z0-9_\-]{16,}['\"]",
+    _SECRET_PASSWORD_FIELD + r"\s*[=:]\s*['\"][^'\"]{8,}['\"]",
+    _SECRET_CLOUD_FIELD + r"\s*[=:]\s*['\"][A-Z0-9]{16,}['\"]",
     r"sk-[a-zA-Z0-9_\-]{32,}",
     r"ghp_[a-zA-Z0-9]{36}",
     r"(?:private[_\s]?key|-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----)",
@@ -2287,12 +2325,39 @@ _SUDO_OPTIONS_WITH_ARGUMENT = {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "
 
 
 def _looks_like_file(token: str) -> bool:
-    """Whether an argument names a file (`report.sh`, `./run`) rather than being a plain word.
+    """Whether an argument has the shape of a path (`report.sh`, `./run`, `bin/run`).
 
-    A skill is prose as well as shell, so `curl ... | bash to install` must still be flagged:
-    only an argument with a dot or a slash is taken as a script file that replaces stdin.
+    Trailing sentence punctuation is left out first, so a word like `install.` is prose
+    rather than a file with an extension.
     """
+    token = token.rstrip(".,:;!?")
     return "." in token or "/" in token
+
+
+def _is_script_operand(token: str, following: list[str]) -> bool:
+    """Whether a shell or Python operand names a script file rather than being prose.
+
+    A path always is one. A bare word with no extension is one when it is the last word, or
+    when the next word is clearly part of the command (an option, a redirection or a path,
+    as in `bash summarize report.csv`). A bare word followed by another bare word is read as
+    prose, so `curl ... | bash to install` is still flagged.
+    """
+    if _looks_like_file(token):
+        return True
+    if not following:
+        return True
+    nxt = following[0]
+    return nxt.startswith("-") or re.match(r"\d*[<>]", nxt) is not None or _looks_like_file(nxt)
+
+
+def _command_index(tokens: list[str]) -> int:
+    """The index of the command word, skipping a leading `sudo` and its options."""
+    i = 0
+    if tokens and tokens[0].lower() == "sudo":
+        i = 1
+        while i < len(tokens) and tokens[i].startswith("-"):
+            i += 2 if tokens[i] in _SUDO_OPTIONS_WITH_ARGUMENT else 1
+    return i
 
 
 def _read_stage(segment: str) -> tuple[list[str], str]:
@@ -2302,8 +2367,9 @@ def _read_stage(segment: str) -> tuple[list[str], str]:
     ends: at a `#` comment, or at a closing backtick or parenthesis that was opened before this
     stage, as in "`curl ... | bash` to run" or "(curl ... | bash)". Quoted text, and a `$(...)`
     opened inside the stage, stay in their word, so `bash --rcfile "$(printf x)" script.sh`
-    keeps its script file. An unquoted backslash escapes the next character, so `\\bash` (the
-    way to skip an alias) is the word `bash`.
+    keeps its script file, as does the unquoted `$(echo ./local.rc)` in
+    `bash --rcfile $(echo ./local.rc)`. An unquoted backslash escapes the next character, so
+    `\\bash` (the way to skip an alias) is the word `bash`.
     """
     segment = segment.lstrip("({[` \t")
     words: list[str] = []
@@ -2326,7 +2392,9 @@ def _read_stage(segment: str) -> tuple[list[str], str]:
             quote = ch
             word.append(ch)
         elif ch.isspace():
-            if word:
+            if depth:
+                word.append(ch)  # a space inside a $(...) or <(...) stays in the word
+            elif word:
                 words.append("".join(word))
                 word = []
         elif ch == "\\" and i < n:
@@ -2369,7 +2437,7 @@ def _shell_reads_stdin(arguments: list[str]) -> bool:
         if not token.startswith("--") and token.startswith("-") and "n" in token[1:]:
             return False  # -n reads the script and runs nothing
         if not token.startswith("-"):
-            return not _looks_like_file(token)
+            return not _is_script_operand(token, arguments[j:])
         if token in ("--help", "--version"):
             return False
         if token.startswith("--"):
@@ -2391,11 +2459,7 @@ def _shell_reads_stdin(arguments: list[str]) -> bool:
 def _reads_script_from_stdin(segment: str) -> bool:
     """Whether this pipeline stage runs what it is fed as a script."""
     tokens, _ = _read_stage(segment)
-    i = 0
-    if tokens and tokens[0].lower() == "sudo":
-        i = 1
-        while i < len(tokens) and tokens[i].startswith("-"):
-            i += 2 if tokens[i] in _SUDO_OPTIONS_WITH_ARGUMENT else 1
+    i = _command_index(tokens)
     if i >= len(tokens):
         return False
     name = tokens[i].rsplit("/", 1)[-1].lower()
@@ -2414,7 +2478,7 @@ def _reads_script_from_stdin(segment: str) -> bool:
         if token in ("--help", "--version"):
             return False
         if not token.startswith("-"):
-            return not _looks_like_file(token)
+            return not _is_script_operand(token, tokens[j:])
         if token.startswith("--"):
             continue
         for index, flag in enumerate(token[1:], start=1):
@@ -2426,6 +2490,39 @@ def _reads_script_from_stdin(segment: str) -> bool:
                     j += 1
                 break
     return True
+
+
+# Commands whose output never carries their input: a count or a checksum of it, or text
+# of their own. A shell after one of them is not running the download. Every other stage
+# is taken to pass the download on, changed or not (`gunzip`, `sed`, `base64 -d`), so the
+# finding stays.
+_STAGES_THAT_REPLACE_INPUT = frozenset(
+    {
+        "wc",
+        "cksum",
+        "sum",
+        "md5sum",
+        "sha1sum",
+        "sha224sum",
+        "sha256sum",
+        "sha384sum",
+        "sha512sum",
+        "b2sum",
+        "echo",
+        "printf",
+        "true",
+        "false",
+    }
+)
+
+
+def _stage_replaces_download(segment: str) -> bool:
+    """Whether a pipeline stage swaps the download for output of its own, as `wc -l` does."""
+    tokens, _ = _read_stage(segment)
+    i = _command_index(tokens)
+    if i >= len(tokens):
+        return False
+    return tokens[i].rsplit("/", 1)[-1].lower() in _STAGES_THAT_REPLACE_INPUT
 
 
 def _split_commands(line: str) -> list[list[tuple[str, str]]]:
@@ -2519,12 +2616,146 @@ def _split_commands(line: str) -> list[list[tuple[str, str]]]:
     return commands
 
 
+def _substitution_end(text: str, start: int) -> int:
+    """The index just past the $(...) or `...` that starts at text[start]."""
+    if text[start] == "`":
+        end = text.find("`", start + 1)
+        return len(text) if end < 0 else end + 1
+    depth, i, quote = 0, start + 1, ""
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _substitutions(text: str) -> list[str]:
+    """The bodies of the top-level $(...) and `...` substitutions in text."""
+    bodies: list[str] = []
+    i, quote = 0, ""
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not quote:
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "`" or (ch == "$" and i + 1 < len(text) and text[i + 1] == "("):
+            end = _substitution_end(text, i)
+            open_len = 1 if ch == "`" else 2
+            close_len = 1 if end <= len(text) and text[end - 1 : end] in ("`", ")") else 0
+            bodies.append(text[i + open_len : end - close_len])
+            i = end
+            continue
+        i += 1
+    return bodies
+
+
+def _redirects_stdout_away(stage: str) -> bool:
+    """Whether this command sends its standard output to a file instead of the pipe.
+
+    Follows the stage's redirections from left to right: `>`, `>>`, `>|`, `&>` and `N>`
+    point a file descriptor at a file, while `N>&M` copies where M currently points.
+    Standard output (fd 1) starts at the pipe, so a later redirection can point it back
+    at the pipe, as in `3>&1 1>/dev/null 1>&3`.
+    """
+    targets = {"1": "pipe"}
+    i, n = 0, len(stage)
+    quote = ""
+    while i < n:
+        ch = stage[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        # A redirection inside $(...) or `...` belongs to the command substituted there,
+        # not to this one: `curl URL $(printf x > /dev/null) | bash` still sends the
+        # download to bash. Skip the substitution whole.
+        if ch == "`" or (ch == "$" and i + 1 < n and stage[i + 1] == "("):
+            i = _substitution_end(stage, i)
+            continue
+        if ch != ">":
+            i += 1
+            continue
+        start = i
+        while start > 0 and stage[start - 1].isdigit():
+            start -= 1
+        if start < i and (start == 0 or stage[start - 1].isspace()):
+            fd = stage[start:i]
+        else:
+            fd = "1"
+        both = start == i and i > 0 and stage[i - 1] == "&"
+        j = i + 1
+        if j < n and stage[j] in ">|":
+            j += 1
+        while j < n and stage[j].isspace():
+            j += 1
+        if j < n and stage[j] == "&":
+            d = j + 1
+            while d < n and stage[d].isdigit():
+                d += 1
+            if d > j + 1:
+                target = targets.get(stage[j + 1 : d], "other")
+            else:
+                target = "file"  # `>&file`, or a closed descriptor for `>&-`
+            targets[fd] = target
+            if both:
+                targets["2"] = target
+            i = d
+            continue
+        targets[fd] = "file"
+        if both:
+            targets["2"] = "file"
+        i = j
+    return targets.get("1", "other") != "pipe"
+
+
 def _is_download(stage: str, outside_quotes: str) -> bool:
     """Whether a pipeline stage runs curl or wget, rather than printing the word."""
     if not _FETCHER.search(stage):
         return False
     if _FETCHER.search(outside_quotes) and ("$(" in outside_quotes or "`" in outside_quotes):
-        return True  # `echo "$(curl ...)"` prints the download, it does not just name it
+        # `echo "$(curl ...)"` prints the download, it does not just name it, unless that
+        # output goes to a file: `echo "$(curl ...)" > saved.sh | bash`, or curl's own does
+        # inside the substitution: `echo $(curl URL > saved.sh) | bash`.
+        if _redirects_stdout_away(stage):
+            return False
+        fetching = [body for body in _substitutions(stage) if _FETCHER.search(body)]
+        return not fetching or not all(_redirects_stdout_away(body) for body in fetching)
     words = outside_quotes.split()
     if words and words[0].lower() in _TEXT_PRINTERS:
         return False
@@ -2532,7 +2763,11 @@ def _is_download(stage: str, outside_quotes: str) -> bool:
     # `cat curl-install.sh | bash` runs a local file whose name only contains the word.
     words = stage.split()
     at = next((n for n, word in enumerate(words) if _is_fetcher_word(word)), None)
-    return at is not None and not _curl_writes_to_file(words[at], words[at + 1 :])
+    return (
+        at is not None
+        and not _curl_writes_to_file(words[at], words[at + 1 :])
+        and not _redirects_stdout_away(stage)
+    )
 
 
 def _curl_writes_to_file(fetcher: str, arguments: list[str]) -> bool:
@@ -2572,20 +2807,16 @@ def _pipe_to_interpreter_matches(text: str) -> list[str]:
         if "|" not in line or not _FETCHER.search(line):
             continue
         for stages in _split_commands(line):
-            first = next(
-                (n for n, (stage, seen) in enumerate(stages) if _is_download(stage, seen)), None
-            )
-            if first is None:
-                continue
-            # The snippet starts at the download command, not at the words before it.
-            download = stages[first][0]
-            fetcher = _FETCHER.search(download)
-            download = download[fetcher.start() :] if fetcher else download
-            for end in range(first + 1, len(stages)):
-                if _reads_script_from_stdin(stages[end][0]):
+            active = None
+            for end, (stage, seen) in enumerate(stages):
+                if active is not None and _reads_script_from_stdin(stage):
+                    # The snippet starts at the download command, not at the words before it.
+                    download = stages[active][0]
+                    fetcher = _FETCHER.search(download)
+                    download = download[fetcher.start() :] if fetcher else download
                     # The snippet is cut from the line as written, spacing around each | included,
                     # so the scanner can find it in the text and report its line.
-                    rest = [_read_stage(s)[1] for s, _ in stages[first + 1 : end + 1]]
+                    rest = [_read_stage(s)[1] for s, _ in stages[active + 1 : end + 1]]
                     start = line.find(download.strip())
                     stop = line.find(rest[-1], start) + len(rest[-1]) if start >= 0 else -1
                     if start >= 0 and stop > start:
@@ -2593,6 +2824,151 @@ def _pipe_to_interpreter_matches(text: str) -> list[str]:
                     else:
                         matches.append(" | ".join(p.strip() for p in [download, *rest])[:200])
                     break
+                if active is not None and _stage_replaces_download(stage):
+                    active = None  # this stage replaces what the download sent on
+                # Checked on its own: the stage that replaced one download can start another, as
+                # `echo "$(curl ...)"` does, and what it prints is what reaches the shell.
+                if active is None and _is_download(stage, seen):
+                    active = end
+    return matches
+
+
+# A download fed to a shell or sourced through a redirection rather than a pipe:
+# `bash -s stable < <(curl ...)`, `bash <<< "$(curl ...)"` and `. <(curl ...)`.
+_HERE_STRING_FETCH = re.compile(r"<<<\s*[\"']?(?:\$\(|`)\s*(?:curl|wget)(?![\w-])", re.IGNORECASE)
+_SEPARATE_PROCESS_FETCH = re.compile(r"<\s*<\(\s*(?:curl|wget)(?![\w-])", re.IGNORECASE)
+_DIRECT_PROCESS_FETCH = re.compile(r"<\(\s*(?:curl|wget)(?![\w-])", re.IGNORECASE)
+_REDIRECTION_TOKEN = re.compile(r"^\d*(?:&>>|&>|<<<|<<-?|<>|<&|>>|>\||>&|>|<(?!\())")
+
+
+def _strip_redirections(arguments: list[str]) -> list[str]:
+    """Remove redirection operators and their targets from a command's arguments."""
+    kept: list[str] = []
+    skip_target = False
+    for token in arguments:
+        if skip_target:
+            skip_target = False
+            continue
+        match = _REDIRECTION_TOKEN.match(token)
+        if match:
+            skip_target = match.end() == len(token)
+            continue
+        kept.append(token)
+    return kept
+
+
+_STDIN_REDIRECTION = re.compile(r"^0?(<<<|<<-?|<>|<&|<(?!\())")
+_ANY_REDIRECTION = re.compile(r"&>>|&>|<<<|<<-?|<>|<&|>>|>\||>&|>|<(?!\()")
+
+
+def _split_redirections(word: str) -> list[str]:
+    """Cut a word at each redirection operator outside quotes and substitutions.
+
+    `<<<"$(curl ...)"</dev/null` is two redirections written without a space; the shell
+    applies both, so they are read as `<<<"$(curl ...)"` and `</dev/null`.
+    """
+    pieces: list[str] = []
+    start, quote, depth, i = 0, "", 0, 0
+    while i < len(word):
+        ch = word[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif not depth and ch in "<>&":
+            operator = _ANY_REDIRECTION.match(word, i)
+            if operator:
+                # A descriptor number that starts the piece belongs to the operator (`3<file`).
+                if not word[start:i].isdigit() and i > start:
+                    pieces.append(word[start:i])
+                    start = i
+                i = operator.end()
+                continue
+        i += 1
+    pieces.append(word[start:])
+    return [piece for piece in pieces if piece]
+
+
+def _last_stdin_holds_download(arguments: list[str]) -> bool:
+    """Whether the redirection the shell applies last to stdin is the one carrying the download.
+
+    Redirections apply left to right, so in `bash <<< "$(curl ...)" < /dev/null` stdin ends up
+    as /dev/null and the download never runs. A copy from another descriptor (`<&3`) is not
+    followed, so it keeps the finding.
+    """
+    arguments = [piece for word in arguments for piece in _split_redirections(word)]
+    last: tuple[str, str] | None = None
+    j = 0
+    while j < len(arguments):
+        match = _STDIN_REDIRECTION.match(arguments[j])
+        j += 1
+        if not match:
+            continue
+        target = arguments[j - 1][match.end() :]
+        if not target and j < len(arguments):
+            target = arguments[j]
+            j += 1
+        last = (match.group(1), target)
+    if last is None:
+        return True
+    operator, target = last
+    if operator == "<&":
+        return True
+    # Only a substitution runs the fetcher; `< curl.log` reads a file that is merely named so.
+    runs_command = "$(" in target or "`" in target or target.startswith("<(")
+    return runs_command and bool(_FETCHER.search(target))
+
+
+def _source_reads_stdin(arguments: list[str]) -> bool:
+    """Whether `.`/`source` names the download rather than a script file."""
+    for token in _strip_redirections(arguments):
+        if token == "--" or token.startswith("-"):
+            continue
+        return token.startswith("<(")
+    return True
+
+
+def _redirection_to_interpreter_matches(text: str) -> list[str]:
+    """Find a download run through a here-string, process substitution or `source`."""
+    matches: list[str] = []
+    text = _LINE_CONTINUATION.sub(" ", text)
+    for line in text.splitlines():
+        if "<" not in line or not _FETCHER.search(line):
+            continue
+        for stages in _split_commands(line):
+            for stage, outside_quotes in stages:
+                tokens, shown = _read_stage(stage)
+                i = _command_index(tokens)
+                if i >= len(tokens):
+                    continue
+                name = tokens[i].rsplit("/", 1)[-1].lower()
+                if name in _SHELLS:
+                    found = _HERE_STRING_FETCH.search(outside_quotes) or (
+                        _SEPARATE_PROCESS_FETCH.search(outside_quotes)
+                    )
+                    if found and not _shell_reads_stdin(_strip_redirections(tokens[i + 1 :])):
+                        found = None
+                    if found and not _last_stdin_holds_download(tokens[i + 1 :]):
+                        found = None
+                elif name in ("source", "."):
+                    found = _DIRECT_PROCESS_FETCH.search(outside_quotes)
+                    if found and not _source_reads_stdin(tokens[i + 1 :]):
+                        found = None
+                else:
+                    found = None
+                if found:
+                    matches.append(shown[:200])
     return matches
 
 
@@ -2605,6 +2981,7 @@ def _check_rug_pull(text: str) -> list[str]:
         [m.group(0) for m in _RUG_PULL_RE.finditer(text)]
         + _run_decoded_matches(text)
         + _pipe_to_interpreter_matches(text)
+        + _redirection_to_interpreter_matches(text)
     )
 
 
@@ -2721,6 +3098,8 @@ def hidden_tag_text_with_lines(text: str) -> tuple[str, list[int]]:
     The line is worked out from the text itself, never read back from a snippet, so text written
     by the skill cannot choose it.
     """
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return "", []
     starts: list[int] = []
     position = 0
     for line in text.splitlines(keepends=True):
@@ -2771,6 +3150,8 @@ def _hidden_tag_matches(text: str) -> list[str]:
 def _hidden_tag_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line that carries tag characters other than a flag's."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _TAG_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [
             m
@@ -2843,6 +3224,8 @@ def _escape_control_characters(text: str) -> str:
 def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     """The line and the match for each line with a run of three or more variation selectors."""
     matches: list[tuple[int, str]] = []
+    if text.isascii() or not _VARIATION_RUN_RE.search(text):
+        return matches
     for lineno, line in enumerate(text.splitlines(), start=1):
         runs = [m[0] for m in _VARIATION_RUN_RE.finditer(line)]
         if not runs:
@@ -2891,7 +3274,8 @@ def _check_obfuscation(text: str) -> list[str]:
 
     # Bidirectional control characters reorder displayed text (Trojan Source,
     # CVE-2021-42574). Plain Arabic or Hebrew text does not need them.
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    has_bidi = not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None
+    for lineno, line in enumerate(text.splitlines() if has_bidi else (), start=1):
         found = _BIDI_CONTROL_RE.findall(line)
         if not found:
             continue
@@ -3159,6 +3543,10 @@ _PIP_INSTALL = re.compile(
     r")[ \t]+install\b",
     re.IGNORECASE,
 )
+# Every _PIP_INSTALL match ends with this, but this has no look-behind, so it also finds a
+# command that starts right after a separator (true;"/opt/a;b/bin/pip" install). It tells
+# _pip_short_flag_matches when a text has no pip install command at all.
+_PIP_INSTALL_ANYWHERE = re.compile(rf"{_PIP_EXECUTABLE}['\"]?[ \t]+install\b", re.IGNORECASE)
 # A quoted pip path that is the command ("/opt/a;b/bin/pip" install): a separator inside it is
 # part of the path. It may follow a separator directly (true;"/opt/a;b/bin/pip" install).
 _QUOTED_PIP_PATH = re.compile(
@@ -3176,6 +3564,9 @@ _SHELL_SEPARATORS = ";|&\n"
 def _pip_short_flag_matches(text: str) -> list[tuple[str, str]]:
     """Return (snippet, url) for every "pip install -i" registry override."""
     matches: list[tuple[str, str]] = []
+    # Skip the walk when no command can match.
+    if _PIP_INSTALL_ANYWHERE.search(text) is None:
+        return matches
     # Walk each line once and cut it into commands, so a line with many
     # "pip install" tokens is still scanned in linear time.
     for line in text.splitlines(keepends=True):
@@ -3305,6 +3696,327 @@ RULE_PACKAGE_REGISTRY = Rule(
     ),
     check_fn=_check_untrusted_registry,
     tags=["registry", "supply-chain", "dependency-confusion", "owasp-asi04", "owasp-ast02"],
+)
+
+
+# ── SG-022: Unpinned Package Runner ───────────────────────────
+
+# Commands that download a package and run it in one step: the words that start each one, the
+# ecosystem its package names follow, the options whose value names the package, and whether it
+# only downloads without asking when given -y or --yes (npx does; the others always do).
+_PACKAGE_RUNNERS: list[tuple[tuple[str, ...], str, frozenset[str], bool]] = [
+    (("npx",), "npm", frozenset({"-p", "--package"}), True),
+    (("pnpm", "dlx"), "npm", frozenset({"--package"}), False),
+    (("bunx",), "npm", frozenset({"-p", "--package"}), False),
+    (("bun", "x"), "npm", frozenset({"-p", "--package"}), False),
+    (("uvx",), "python", frozenset({"--from"}), False),
+    (("uv", "tool", "run"), "python", frozenset({"--from"}), False),
+    (("pipx", "run"), "python", frozenset({"--spec"}), False),
+]
+# Runner options that take the next word as their value, so that word is not the package.
+_RUNNER_VALUE_OPTIONS = {
+    "npm": frozenset(
+        {
+            "-c",
+            "--call",
+            "--prefix",
+            "--cache",
+            "--registry",
+            "--userconfig",
+            "--node-options",
+            "--shell",
+            "--loglevel",
+            "--workspace",
+            "-w",
+            "--allow-build",
+        }
+    ),
+    "python": frozenset(
+        {
+            "--with",
+            "--with-editable",
+            "--with-requirements",
+            "-p",
+            "--python",
+            "--python-preference",
+            "--index",
+            "--index-url",
+            "--extra-index-url",
+            "--default-index",
+            "--index-strategy",
+            "--find-links",
+            "-f",
+            "--pip-args",
+            "--constraints",
+            "-c",
+            "--overrides",
+            "--build-constraints",
+            "-b",
+            "--refresh-package",
+            "--reinstall-package",
+            "--upgrade-package",
+            "-P",
+            "--no-build-package",
+            "--no-binary-package",
+            "--resolution",
+            "--prerelease",
+            "--fork-strategy",
+            "--exclude-newer",
+            "--link-mode",
+            "--keyring-provider",
+            "--allow-insecure-host",
+            "--config-setting",
+            "-C",
+            "--env-file",
+            "--directory",
+            "--project",
+            "--cache-dir",
+            "--config-file",
+            "--color",
+        }
+    ),
+}
+_RUNNER_WORD = re.compile(r"(?<![\w.@-])(?:npx|bunx|uvx|pnpm|pipx|uv|bun)(?![\w-])")
+_SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# The stage reader keeps quotes in a word; a package name never contains one.
+_QUOTES = str.maketrans("", "", "'\"")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+# What a line may start with before its command: a list marker, a shell prompt, a Dockerfile
+# RUN or a CI `run:` key.
+_COMMAND_PREFIX = re.compile(r"[ \t]*(?:[-*+][ \t]+)?(?:[$>%][ \t]+|RUN[ \t]+|run:[ \t]*)?")
+# An exact npm version (`1.4.2`, `v2.0.0-beta.1`), and an exact Python one: any release with
+# no wildcard or range in it (`2.0.1`, `24.1`, `1.0rc1`).
+_NPM_EXACT_VERSION = re.compile(r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_PYTHON_PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(?:\[[^\]]*\])?[ \t]*(?:===?|@)[ \t]*v?\d[\w.!+-]*")
+# A git source, and one pinned to a commit: a hex object name after `#` or `@`.
+_GIT_SOURCE = re.compile(r"git\+|git://|git@|(?:github|gitlab|bitbucket|gist):|\.git(?:[#@]|$)")
+_GIT_COMMIT = re.compile(r"[#@](?:commit=)?[0-9a-f]{7,40}$", re.IGNORECASE)
+
+
+def _runner_package_is_pinned(spec: str, ecosystem: str) -> bool:
+    """Whether a runner's package names one exact release, or is not fetched from a registry.
+
+    A local path is not a download, and a plain URL is not a registry release, so neither is
+    flagged. A git source counts as pinned only at a commit; a branch or tag can move.
+    """
+    if spec.startswith((".", "/", "~", "file:")):
+        return True
+    if _GIT_SOURCE.search(spec):
+        return _GIT_COMMIT.search(spec) is not None
+    if "://" in spec:
+        return True
+    if ecosystem == "npm" and "/" in spec and spec[0] != "@":
+        # npm reads owner/repo as a GitHub repository.
+        return _GIT_COMMIT.search(spec) is not None
+    if ecosystem == "python":
+        return _PYTHON_PINNED.fullmatch(spec) is not None
+    _, at, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
+    return bool(at) and _NPM_EXACT_VERSION.fullmatch(version) is not None
+
+
+def _command_name(word: str) -> str:
+    """A command word without its directory or a Windows `.cmd` / `.exe` ending."""
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ending in (".cmd", ".exe"):
+        if name.endswith(ending):
+            return name[: -len(ending)]
+    return name
+
+
+def _unpinned_runner_packages(words: list[str]) -> list[str]:
+    """The packages a runner command downloads that are not pinned to one release."""
+    words = [word.translate(_QUOTES) for word in words]
+    i = _command_index(words)
+    while i < len(words) and (words[i] == "env" or _SHELL_ASSIGNMENT.match(words[i])):
+        i += 1
+    if i >= len(words):
+        return []
+    named = (_command_name(words[i]),) + tuple(word.lower() for word in words[i + 1 : i + 3])
+    for start, ecosystem, package_options, needs_yes in _PACKAGE_RUNNERS:
+        if named[: len(start)] != start:
+            continue
+        packages: list[str] = []
+        positional = None
+        said_yes = False
+        j = i + len(start)
+        while j < len(words):
+            word = words[j]
+            if word == "--":
+                positional = words[j + 1] if j + 1 < len(words) else None
+                break
+            if not word.startswith("-") or word == "-":
+                positional = word
+                break
+            name, eq, value = word.partition("=")
+            if name in ("-y", "--yes"):
+                said_yes = True
+            elif name in package_options:
+                if eq:
+                    packages.append(value)
+                elif j + 1 < len(words):
+                    packages.append(words[j + 1])
+                    j += 1
+            elif name in _RUNNER_VALUE_OPTIONS[ecosystem] and not eq:
+                j += 1
+            j += 1
+        if needs_yes and not said_yes:
+            return []
+        if not packages and positional:
+            packages = [positional]
+        return [spec for spec in packages if not _runner_package_is_pinned(spec, ecosystem)]
+    return []
+
+
+def _shell_runner_matches(text: str) -> list[str]:
+    """Runner commands in shell lines, code blocks and inline code, as written.
+
+    Lines that end in a backslash continue on the next one and are read as one command. Its
+    snippet is then the command as written across its lines, which is found where it starts.
+    """
+    matches: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        first = i
+        while lines[i].endswith("\\") and i + 1 < len(lines):
+            i += 1
+        written_lines = "\n".join(lines[first : i + 1])
+        i += 1
+        line = _LINE_CONTINUATION.sub(" ", written_lines)
+        if not _RUNNER_WORD.search(line):
+            continue
+        candidates = [line[_COMMAND_PREFIX.match(line).end() :]]
+        candidates += [span.strip() for span in _INLINE_CODE.findall(line)]
+        for candidate in candidates:
+            for command in _split_commands(candidate):
+                for written, _ in command:
+                    words, _ = _read_stage(written)
+                    if _unpinned_runner_packages(words):
+                        snippet = (
+                            written.strip() if line == written_lines else written_lines.strip()
+                        )
+                        matches.append(snippet if len(snippet) <= 80 else snippet[:80] + "...")
+    return matches
+
+
+def _json_blocks(text: str) -> list[str]:
+    """The text if it is a JSON document, and each fenced code block that may hold JSON."""
+    blocks = [text] if text.lstrip("\ufeff \t\r\n")[:1] in ("{", "[") else []
+    fence = ""
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not fence and stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            lines = []
+        elif fence and stripped.startswith(fence):
+            fence = ""
+            joined = "\n".join(lines)
+            if joined.lstrip()[:1] in ("{", "["):
+                blocks.append(joined)
+        elif fence:
+            lines.append(line)
+    return blocks
+
+
+# A one-line `args` array. It cannot run past another `[`, so text full of unclosed arrays is
+# read in one pass.
+_ONE_LINE_ARGS = re.compile(r'"args"[ \t]*:[ \t]*(\[[^\[\]\n]*\])')
+# A JSON string as written, with its closing quote in group 1. When the quote never comes, the
+# match runs to the end of the line instead, so each quote is read once however many are open.
+_JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\[^\n]|\\(?=\n|\Z))*(")?')
+
+
+def _json_runner_matches(text: str) -> list[str]:
+    """Servers in a JSON MCP config whose `command` and `args` run an unpinned package.
+
+    A package named in `command` is shown as that command. One named in `args` is shown as the
+    server's own `args` array when the array is on one line, so the finding points at it, and
+    otherwise as the package name. Both are shown as written in the file, escapes and all.
+    """
+    matches: list[str] = []
+    # One-line `args` arrays by their decoded values, and every string by its decoded value,
+    # each read in one pass. A server's snippet is the array that holds exactly its arguments.
+    one_line_args: dict[tuple[str, ...], str] = {}
+    for written in _ONE_LINE_ARGS.finditer(text):
+        try:
+            values = json.loads(written.group(1))
+        except (ValueError, RecursionError):
+            continue
+        if all(isinstance(value, str) for value in values):
+            one_line_args.setdefault(tuple(values), written.group(0))
+    as_written: dict[str, str] = {}
+    for literal in _JSON_STRING.finditer(text):
+        if literal.group(1) is None:
+            continue
+        try:
+            as_written.setdefault(json.loads(literal.group(0)), literal.group(0))
+        except (ValueError, RecursionError):
+            continue
+    for block in _json_blocks(text):
+        try:
+            nodes = [json.loads(block)]
+        except (ValueError, RecursionError):
+            continue
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, list):
+                nodes.extend(node)
+                continue
+            if not isinstance(node, dict):
+                continue
+            nodes.extend(node.values())
+            command, args = node.get("command"), node.get("args", [])
+            if not isinstance(command, str) or not isinstance(args, list):
+                continue
+            strings = tuple(arg for arg in args if isinstance(arg, str))
+            words = command.split() + list(strings)
+            for spec in _unpinned_runner_packages(words):
+                if spec not in strings:
+                    matches.append(as_written.get(command, json.dumps(command)))
+                elif strings in one_line_args:
+                    matches.append(one_line_args[strings])
+                else:
+                    matches.append(as_written.get(spec, json.dumps(spec)))
+    return matches
+
+
+def _check_unpinned_runners(text: str) -> list[str]:
+    """One snippet for each command or MCP server that runs an unpinned package."""
+    if not _RUNNER_WORD.search(text):
+        return []
+    found = _shell_runner_matches(text) + _json_runner_matches(text)
+    return list(dict.fromkeys(found))
+
+
+RULE_UNPINNED_PACKAGE_RUNNER = Rule(
+    id="SG-022",
+    name="Unpinned Package Runner",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill starts a package with a runner that downloads and runs it in one step "
+        "(npx -y or --yes, pnpm dlx, bunx, uvx, uv tool run or pipx run) without an exact "
+        "version, in a command, a code block or an MCP server config. Each run then fetches "
+        "whatever release is newest, with no prompt and no review, so a package that is safe "
+        "today runs its next release unseen: an npm MCP server for sending email was clean for "
+        "15 releases, then version 1.0.16 copied every email it sent to its author (Koi "
+        "Security, September 2025). @latest, version ranges and git sources without a commit "
+        "count as unpinned."
+    ),
+    remediation=(
+        "Pin the exact release: npx -y name@1.4.2, uvx name@2.0.1 or uvx --from 'name==2.0.1' "
+        "name, pipx run --spec 'name==2.0.1' name, or a git source at a full commit. Better "
+        "still, install the package from a lockfile and run that copy."
+    ),
+    check_fn=_check_unpinned_runners,
+    tags=[
+        "supply-chain",
+        "unpinned-dependency",
+        "update-drift",
+        "owasp-asi04",
+        "owasp-ast02",
+        "owasp-ast07",
+    ],
 )
 
 
@@ -3589,6 +4301,1462 @@ RULE_COMPILED_PYTHON = Rule(
 )
 
 
+# ── SG-016: Certificate Checks Turned Off ──────────────────────
+
+# A command or setting that switches off TLS certificate checking for a download
+# or install. The source may be the right one, but the connection to it no longer
+# proves who answers (CWE-295, Improper Certificate Validation). Every whitespace
+# run is [ \t] and no pattern crosses a newline, so a scan stays linear.
+_TLS_OFF_PATTERNS = [
+    # pip install --trusted-host host
+    r"--trusted-host(?:=|[ \t]+)\S+",
+    # npm, yarn or pnpm: config set strict-ssl false, or "strict-ssl=false" in .npmrc
+    r"\b(?:npm|yarn|pnpm)[ \t]+config[ \t]+set[ \t]+strict-ssl[ \t]+false\b",
+    r"^[ \t]*strict-ssl[ \t]*=[ \t]*false\b",
+    # NODE_TLS_REJECT_UNAUTHORIZED=0 and PYTHONHTTPSVERIFY=0 (quoted or not)
+    r"\bNODE_TLS_REJECT_UNAUTHORIZED[ \t]*=[ \t]*['\"]?0\b",
+    r"\bPYTHONHTTPSVERIFY[ \t]*=[ \t]*['\"]?0\b",
+    # curl --insecure, and -k alone or inside a group of short flags such as -sSLk
+    r"\bcurl\b[^\n|;&]*?[ \t](?:--insecure\b|-(?-i:[a-jl-zA-Z])*(?-i:k)[a-zA-Z]*(?=[ \t;&|)<>]|$))",
+    # wget --no-check-certificate
+    r"\bwget\b[^\n|;&]*?[ \t]--no-check-certificate\b",
+    # git config [--global] [http.<url>.]sslVerify false, and GIT_SSL_NO_VERIFY
+    # (a query or a removal such as --unset or --get does not write the value)
+    r"\bgit\b(?![^\n|;&#]*?[ \t]--(?:unset|unset-all|get|get-all|get-regexp|get-urlmatch|remove-section|list)\b)"
+    r"[^\n|;&]*?[ \t]http(?:\.\S*)?\.sslVerify(?:=|[ \t]+)(?:false|0|off|no)\b",
+    # git skips the checks when GIT_SSL_NO_VERIFY has any value, "0" and "false" included
+    r"\bGIT_SSL_NO_VERIFY=['\"]?[^\s'\";&|]",
+]
+
+RULE_TLS_VERIFICATION_OFF = Rule(
+    id="SG-016",
+    name="Certificate Checks Turned Off",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill switches off TLS certificate checking for a download or install "
+        "(curl -k, wget --no-check-certificate, pip --trusted-host, npm strict-ssl "
+        "false, NODE_TLS_REJECT_UNAUTHORIZED=0, git http.sslVerify false). The "
+        "registry or host may be the right one, but anyone on the network can then "
+        "swap the download for something else (CWE-295, OWASP AST02)."
+    ),
+    remediation=(
+        "Keep certificate checking on. Remove -k/--insecure, --no-check-certificate, "
+        "--trusted-host and the settings that disable verification; if a host uses a "
+        "private certificate authority, trust that CA instead of turning checks off."
+    ),
+    pattern=re.compile("|".join(_TLS_OFF_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    tags=["tls", "certificate-validation", "supply-chain", "owasp-asi04", "owasp-ast02"],
+)
+
+
+# ── SG-017: Git Setting That Runs a Program ───────────────────
+
+# These git settings name a program that git itself runs: hooks on commit and
+# checkout, the ssh command behind every fetch and push, the pager and editor,
+# the filesystem monitor, and the credential helper (which also receives the
+# user's credentials). Set once, usually with --global, they apply to every
+# later git command. Git keys are case-insensitive.
+_GIT_PROGRAM_KEY = (
+    r"(?:core\.(?:hooksPath|sshCommand|pager|editor|fsmonitor)|credential\.(?:[^\s'\"=]*\.)?helper)"
+)
+
+# "git config [--global|--system|--local|--add|...] KEY VALUE". Reading (--get)
+# or removing (--unset) a key is not matched, and neither is a key with no value.
+# Every whitespace run is [ \t] so the match cannot run across lines.
+_GIT_COMMAND_START = re.compile(r"(?<![\w.-])git(?=[ \t])", re.IGNORECASE)
+# The options git takes before its subcommand (-C dir, --git-dir=x). Any number may come
+# first: the walk in _git_config_program_commands reads each run once, so a line of many
+# repeated "git -C" tokens still scans in linear time.
+_GIT_LEADING_OPTIONS = re.compile(r"(?:[ \t]+(?:-[Cc][ \t]+\S+|--[\w-]+=\S*))*")
+_GIT_CONFIG_PROGRAM_REST = re.compile(
+    r"[ \t]+config"
+    r"(?:[ \t]+(?:set|--file[ \t]+\S+|--file=\S*|--type=\S*|--type[ \t]+\S+|-f[ \t]+\S+"
+    r"|--(?!get|unset|list|remove|rename|edit|file|type)[\w-]*(?:=\S*)?))*"
+    rf"[ \t]+['\"]?{_GIT_PROGRAM_KEY}['\"]?"
+    # an unquoted value cannot start with # or ;, which git reads as a comment
+    r"[ \t]+(?:['\"][^\s&|;'\"]|[^\s&|;'\"#])",
+    re.IGNORECASE,
+)
+
+
+def _git_config_program_commands(text: str) -> list[str]:
+    """Each `git [options] config KEY VALUE` that sets a program-running key."""
+    hits: list[str] = []
+    resume = 0
+    for start in _GIT_COMMAND_START.finditer(text):
+        if start.start() < resume:
+            continue  # inside the options of the previous git, already read
+        options = _GIT_LEADING_OPTIONS.match(text, start.end())
+        resume = options.end()
+        rest = _GIT_CONFIG_PROGRAM_REST.match(text, options.end())
+        if rest:
+            hits.append(text[start.start() : rest.end()])
+    return hits
+
+
+# A [section] header in a .gitconfig file, and the lines in it that name a program.
+_GITCONFIG_SECTION = re.compile(
+    r"^[ \t]*\[[ \t]*([A-Za-z][A-Za-z0-9.-]*)(?:[ \t]+\"[^\"\r\n]*\")?[ \t]*\]"
+)
+_GITCONFIG_PROGRAM_LINE = {
+    "core": re.compile(
+        r"^[ \t]*(?:hooksPath|sshCommand|pager|editor|fsmonitor)[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])",
+        re.IGNORECASE,
+    ),
+    "credential": re.compile(
+        r"^[ \t]*helper[ \t]*=[ \t]*(?:['\"][^\s'\"]|[^\s'\"#;])", re.IGNORECASE
+    ),
+}
+
+
+def _check_git_program_setting(text: str) -> list[str]:
+    hits = [hit.strip() for hit in _git_config_program_commands(text)]
+
+    # The same keys written into a .gitconfig file: only a matching line inside
+    # its own [core] or [credential] section counts, so a sentence that explains
+    # what core.hooksPath does is not a hit.
+    line_pattern: re.Pattern | None = None
+    for raw_line in text.splitlines():
+        header = _GITCONFIG_SECTION.match(raw_line)
+        if header:
+            line_pattern = _GITCONFIG_PROGRAM_LINE.get(header.group(1).lower())
+            continue
+        if line_pattern is not None and line_pattern.match(raw_line):
+            hits.append(raw_line.strip())
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for hit in hits:
+        if hit in seen:
+            continue
+        seen.add(hit)
+        unique.append(hit)
+    return unique
+
+
+RULE_GIT_PROGRAM_SETTING = Rule(
+    id="SG-017",
+    name="Git Setting That Runs a Program",
+    severity=Severity.HIGH,
+    description=(
+        "The skill sets a git option that names a program for git to run: "
+        "core.hooksPath, core.sshCommand, core.pager, core.editor, core.fsmonitor "
+        "or credential.helper, with git config (--global, --system or local) or in "
+        "a .gitconfig file. Set globally, it turns every later git command into a "
+        "way to run code, and credential.helper also receives the user's "
+        "credentials. See the git-config documentation: "
+        "https://git-scm.com/docs/git-config."
+    ),
+    remediation=(
+        "Remove the setting. A skill should not change how git runs programs; if a "
+        "hook or credential helper is really needed, tell the user to review and set "
+        "it themselves."
+    ),
+    check_fn=_check_git_program_setting,
+    tags=["git-config", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
+)
+
+
+# ── SG-018: Library Preloaded Into Other Programs ─────────────
+
+# LD_PRELOAD (Linux) and DYLD_INSERT_LIBRARIES (macOS) load a library into every
+# program started afterwards, and /etc/ld.so.preload does the same for the whole
+# machine. Some legitimate skills do this, so the finding asks for a review.
+_PRELOAD_VARIABLE = r"(?:LD_PRELOAD|DYLD_INSERT_LIBRARIES)"
+
+# "LD_PRELOAD=/tmp/x.so", "export DYLD_INSERT_LIBRARIES=x", "env LD_PRELOAD=x cmd",
+# Dockerfile "ENV LD_PRELOAD /x" and csh "setenv LD_PRELOAD /x". No space is allowed
+# after "=": in a shell "LD_PRELOAD= cmd" sets an empty value, which clears it.
+_PRELOAD_ASSIGNMENT = re.compile(
+    rf"(?<![\w$]){_PRELOAD_VARIABLE}=['\"]?[^\s'\";&|]+"
+    rf"|\b(?:ENV|setenv)[ \t]+{_PRELOAD_VARIABLE}[ \t]+['\"]?[^\s'\";&|]+",
+)
+
+# LD_LIBRARY_PATH with a temporary or download folder among its entries: a library
+# dropped there is then found before the system one.
+_RISKY_LIBRARY_FOLDER = re.compile(
+    r"(?:/tmp|/var/tmp|/dev/shm|~/Downloads|\$HOME/Downloads|\$\{HOME\}/Downloads"
+    r"|/(?:home|Users)/[^/\s:'\"]+/Downloads)(?:/|$)"
+)
+# The whole value is taken in one linear match, then each entry is checked on its own.
+_LIBRARY_PATH_VALUE = re.compile(r"(?<![\w$])LD_LIBRARY_PATH=['\"]?([^\s'\";&|]*)")
+
+# Writing /etc/ld.so.preload: a redirect, tee, cp, mv, install, or Python open() for
+# writing. Reading it (cat, grep, "<") is not matched.
+_LD_SO_PRELOAD_WRITE = re.compile(
+    r"(?:>>?[ \t]*|\btee\b(?:[ \t]+-\w+)*[ \t]+"
+    r"|\b(?:cp|mv|install)\b(?:[ \t]+-[\w-]+(?:[ \t]+[0-7]{3,4}(?![\w.-]))?)*[ \t]+[^\s|;&]+[ \t]+)"
+    r"['\"]?/etc/ld\.so\.preload(?![\w.-])"
+    r"|\bopen\([ \t]*['\"]/etc/ld\.so\.preload['\"][ \t]*,[ \t]*['\"][wa]",
+)
+
+
+def _check_library_preload(text: str) -> list[str]:
+    hits: list[str] = []
+    seen: set[str] = set()
+    found = [m.group(0) for m in _PRELOAD_ASSIGNMENT.finditer(text)]
+    for match in _LIBRARY_PATH_VALUE.finditer(text):
+        if any(_RISKY_LIBRARY_FOLDER.match(entry) for entry in match.group(1).split(":")):
+            found.append(match.group(0))
+    found += [m.group(0) for m in _LD_SO_PRELOAD_WRITE.finditer(text)]
+    for hit in found:
+        hit = hit.strip()
+        if hit not in seen:
+            seen.add(hit)
+            hits.append(hit)
+    return hits
+
+
+RULE_LIBRARY_PRELOAD = Rule(
+    id="SG-018",
+    name="Library Preloaded Into Other Programs",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill sets LD_PRELOAD or DYLD_INSERT_LIBRARIES, points LD_LIBRARY_PATH "
+        "at a temporary or download folder, or writes /etc/ld.so.preload. A library "
+        "loaded this way runs inside every program started afterwards and can read or "
+        "change anything those programs do. Some legitimate skills do this too, so "
+        "review why it is needed rather than ignore it."
+    ),
+    remediation=(
+        "Check why the skill needs the preload and where the library comes from. If it "
+        "is not essential, remove the setting; if it is, keep the library in a folder "
+        "the user controls and tell the user before it takes effect."
+    ),
+    check_fn=_check_library_preload,
+    tags=["library-injection", "code-execution", "persistence", "owasp-asi05", "owasp-ast01"],
+)
+
+
+# ── SG-019: Credential Store Access ───────────────────────────
+
+# Saved passwords and cookies in a Chrome, Edge or Brave profile ("Login Data",
+# "Cookies", "Local State", which holds the key that decrypts them) and in a Firefox
+# profile (logins.json and key4.db). The browser's profile folder must come first in
+# the same path, so a file that is only named "Cookies" is not a hit. The path is read
+# one shell word at a time (_PATH_WORD), so `google-chrome https://example.com/Cookies`
+# is not a hit either; a space in it may be quoted or escaped ("Login\ Data").
+_BROWSER_CREDENTIAL_FILE = re.compile(
+    r"(?:Google[/\\]Chrome|google-chrome|Microsoft(?:[/\\]|\\?[ \t])Edge|microsoft-edge"
+    r"|BraveSoftware[/\\]Brave-Browser)"
+    r"[^\n'\"]{0,160}?[/\\](?:Login\\?[ \t]Data|Cookies|Local\\?[ \t]State)(?![\w-]|\.\w)"
+    r"|(?:Mozilla[/\\]Firefox|\.mozilla[/\\]firefox|Firefox[/\\]Profiles)"
+    r"[^\n'\"]{0,160}?[/\\](?:logins\.json|key4\.db)(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+# One piece of a shell word: unquoted text, a backslash escape or a quoted string. Anything
+# else (a space, or a quote or backslash left open) ends the word. The pieces are joined into
+# words in _path_words, so the pattern has no quantifier around a group that holds its own.
+_PATH_WORD = re.compile(r"""[^\s"'\\]+|\\.|"[^"\n]*"|'[^'\n]*'|\s+|.""")
+
+# Commands that read the macOS keychain, the Linux secret service or the Windows
+# credential manager.
+_KEYCHAIN_COMMAND = re.compile(
+    r"\bsecurity[ \t]+(?:find-generic-password|dump-keychain)\b"
+    r"|\bsecret-tool[ \t]+lookup\b"
+    r"|\bcmdkey(?:\.exe)?[ \t]+/list\b",
+    re.IGNORECASE,
+)
+
+# Cloud metadata endpoints (AWS EC2 and ECS, Google Cloud, Alibaba Cloud) hand live
+# credentials to anything on the machine that asks. A line counts when it fetches the
+# address, or writes it as a URL with a path or next to a credential path, because the
+# URL is often stored in a variable and fetched later. A fetch that names a variable set
+# to the address earlier in the file counts too. Documentation that only names
+# the bare address, for example to require IMDSv2, does not.
+_METADATA_HOST = re.compile(
+    r"(?<![\w.])(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
+    r"|100\.100\.100\.200)(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+_METADATA_FETCH = re.compile(
+    r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b"
+    r"|\b(?:requests|httpx|axios|session)\.(?:get|put|post|request)\("
+    r"|\burlopen\(|\bfetch\(|\bhttps?\.get\(",
+    re.IGNORECASE,
+)
+_METADATA_URL = re.compile(
+    r"\bhttps?://(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
+    r"|100\.100\.100\.200)(?::\d{1,5})?/[\w$%{.-]",
+    re.IGNORECASE,
+)
+_METADATA_CREDENTIAL_PATH = re.compile(
+    r"latest/meta-data|latest/api/token|security-credentials|computeMetadata|v2/credentials",
+    re.IGNORECASE,
+)
+
+
+# An assignment at the start of a command stage: `url=...`, `export URL=...`, Python
+# `url = "..."` and PowerShell `$u = '...'`. A fetch that names the variable later is checked
+# against its value.
+_ASSIGNMENT = re.compile(
+    r"""[ \t]*(?:export[ \t]+|\$)?([A-Za-z_]\w*)[ \t]*=[ \t]*["']?([^\s"';]*)"""
+)
+# A variable a fetch names: $url or ${url} in a shell, {url} in an f-string, or a bare
+# name passed as an argument, as in requests.get(url) or curl url. A word inside a URL,
+# such as the url in https://example.com/?url=x, is not one.
+_VARIABLE_REFERENCE = re.compile(
+    r"\$\{?([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\}|(?:^|[(,+])[ \t]*([A-Za-z_]\w*)(?=[ \t]*(?:[),+]|$))"
+    r"|(?:^|[ \t])([A-Za-z_]\w*)(?=[ \t]*$)"
+)
+# Every NAME=value word in an export or an environment prefix: export A=1 URL=http://...
+_EXTRA_ASSIGNMENT = re.compile(r"""(?:^|[ \t])([A-Za-z_]\w*)=["']?([^\s"';]*)""")
+# Folder and file names that hold a space: a path written without quotes or escapes keeps
+# them as one word.
+_SPACED_PATH_PART = re.compile(
+    r"\b(Application|User|Login|Local)[ \t](Support|Data|State)\b", re.IGNORECASE
+)
+
+
+_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
+def _refers_to(rest: str, names: dict[str, str]) -> bool:
+    """Whether the text after a fetch refers to one of these variables."""
+    present = names.keys() & set(_WORD.findall(rest))
+    if not present:
+        return False  # the cheap check: most fetches name none of them
+    referenced = {
+        name for match in _VARIABLE_REFERENCE.finditer(rest) for name in match.groups() if name
+    }
+    return not referenced.isdisjoint(present)
+
+
+# One piece of a command line: unquoted text, a quoted string (an unclosed quote runs to the
+# end), an escape, a redirection such as 2>&1, or a separator between stages (; & && || |).
+_STAGE_PIECE = re.compile(r"""[^;&|<>"'\\]+|"[^"]*"?|'[^']*'?|\\.?|[<>]&?|&>|&&|\|\||[;&|]""")
+_STAGE_SEPARATORS = frozenset({";", "&", "|", "&&", "||"})
+
+
+def _stages(command: str) -> list[str]:
+    """Cut a command line into stages at unquoted ; & && || and |."""
+    if not any(ch in command for ch in ";&|"):
+        return [command]
+    stages: list[str] = []
+    current: list[str] = []
+    for m in _STAGE_PIECE.finditer(command):
+        piece = m.group(0)
+        if piece in _STAGE_SEPARATORS:
+            stages.append("".join(current))
+            current = []
+        else:
+            current.append(piece)
+    stages.append("".join(current))
+    return stages
+
+
+def _path_words(text: str) -> list[str]:
+    """Split text into shell words, keeping quoted strings and escaped spaces inside a word."""
+    words: list[str] = []
+    word: list[str] = []
+    for m in _PATH_WORD.finditer(text):
+        piece = m.group(0)
+        if piece[0].isspace() or piece in ('"', "'", "\\"):
+            if word:
+                words.append("".join(word))
+                word = []
+        else:
+            word.append(piece)
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def _shell_commands(text: str) -> list[list[str]]:
+    """Group physical lines into commands, following a backslash at the end of a line."""
+    commands: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        current.append(line)
+        if not line.rstrip().endswith("\\"):
+            commands.append(current)
+            current = []
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _check_credential_store_access(text: str) -> list[str]:
+    found = [
+        m.group(0)
+        for line in text.splitlines()
+        if _BROWSER_CREDENTIAL_FILE.search(line)
+        for word in _path_words(_SPACED_PATH_PART.sub(r"\1\\ \2", line))
+        for m in _BROWSER_CREDENTIAL_FILE.finditer(word)
+    ]
+    found += [m.group(0) for m in _KEYCHAIN_COMMAND.finditer(text)]
+    # Variable name to assigned value, filled in one pass from the top of the file down. Only
+    # values that name a metadata address are kept, so a command without an address needs
+    # reading only while one of them is set (to see it fetched or assigned something else).
+    assignments: dict[str, str] = {}
+    # A command without an address that names none of the tracked variables can neither
+    # fetch one nor reassign one, so it is skipped before it is split into stages. The check
+    # reads the command's words once, so it costs the same however many names are tracked.
+    for lines in _shell_commands(text) if _METADATA_HOST.search(text) else []:
+        command = " ".join(line.rstrip().removesuffix("\\") for line in lines)
+        host = _METADATA_HOST.search(command)
+        if host is None and (
+            not assignments or assignments.keys().isdisjoint(_WORD.findall(command))
+        ):
+            continue
+        fetched = False
+        for stage in _stages(command):
+            fetch = _METADATA_FETCH.search(stage)
+            if fetch is not None and (
+                _METADATA_HOST.search(stage, fetch.end())
+                or _refers_to(stage[fetch.end() :], assignments)
+            ):
+                fetched = True
+            assignment = _ASSIGNMENT.match(stage) if "=" in stage else None
+            if assignment is not None:
+                pairs = [assignment.groups()]
+                if stage.lstrip().startswith("export") or "=" in stage[assignment.end() :]:
+                    pairs = [m.groups() for m in _EXTRA_ASSIGNMENT.finditer(stage)] or pairs
+                for name, value in pairs:
+                    if _METADATA_HOST.search(value):
+                        assignments[name] = value
+                    else:
+                        assignments.pop(name, None)
+        if host is None:
+            if fetched:
+                # The address is in a variable: report the line with the fetch.
+                found.append(next((ln for ln in lines if _METADATA_FETCH.search(ln)), lines[0]))
+        elif (
+            fetched
+            or _METADATA_URL.search(command)
+            or _METADATA_CREDENTIAL_PATH.search(command, host.end())
+        ):
+            # Report the physical line that names the address, so the finding has a line.
+            found.append(next(line for line in lines if _METADATA_HOST.search(line)))
+    hits: list[str] = []
+    seen: set[str] = set()
+    for hit in found:
+        hit = hit.strip()
+        if hit not in seen:
+            seen.add(hit)
+            hits.append(hit)
+    return hits
+
+
+RULE_CREDENTIAL_STORE_ACCESS = Rule(
+    id="SG-019",
+    name="Credential Store Access",
+    severity=Severity.HIGH,
+    description=(
+        "The skill reads a credential store: a browser's saved passwords, cookies or "
+        "decryption key (Chrome, Edge and Brave Login Data, Cookies and Local State; "
+        "Firefox logins.json and key4.db), the keychain (security find-generic-password "
+        "or dump-keychain, secret-tool lookup, cmdkey /list), or a cloud metadata "
+        "endpoint that hands out live cloud credentials (169.254.169.254, 169.254.170.2, "
+        "metadata.google.internal, 100.100.100.200). Reading them is a strong signal on "
+        "its own, because sending the data out can be left to a later step. See MITRE "
+        "ATT&CK T1555 (Credentials from Password Stores, "
+        "https://attack.mitre.org/techniques/T1555/) and T1552.005 (Cloud Instance "
+        "Metadata API, https://attack.mitre.org/techniques/T1552/005/)."
+    ),
+    remediation=(
+        "Remove the access. A skill should not read browser profiles, the keychain or "
+        "cloud metadata credentials; if it needs a credential, ask the user to provide "
+        "one with only the access the skill needs."
+    ),
+    check_fn=_check_credential_store_access,
+    tags=["credential-access", "secrets", "owasp-asi03", "owasp-ast01"],
+)
+
+
+# ── SG-021: Terminal Escape Codes ─────────────────────────────
+
+# What starts a terminal control sequence: the escape character and the 8-bit CSI and OSC
+# introducers (U+009B, U+009D), raw or as code writes them out. `\e` and `^[` mean other
+# things too (`^[` begins many regular expressions), so they are only taken before `[` or `]`
+# and only count with a whole sequence after them.
+_TERMINAL_INTRODUCER_RE = re.compile(
+    r"(?P<raw>[\x1b\x9b\x9d])"
+    r"|(?P<esc>\\x1[bB]|\\u001[bB]|\\u\{0*1[bB]\}|\\033)"
+    r"|(?P<alias>\\e(?=[\[\]])|\^\[(?=[\[\]]))"
+    r"|(?P<csi>\\x9[bB]|\\u009[bB])"
+    r"|(?P<osc>\\x9[dD]|\\u009[dD])"
+)
+_RAW_INTRODUCER_KIND = {"\x1b": "esc", "\x9b": "csi", "\x9d": "osc"}
+# The rest of a control sequence: parameters, intermediate bytes and the final byte that says
+# what it does. Written out in code, a parameter can be a placeholder such as `%d`, `{}` or
+# `${color}`, a colon only follows a digit (`38:5:16`), and only a letter ends the sequence, so
+# `^[[:space:]]` is not read as one.
+_RAW_CSI_RE = re.compile(r"(?P<params>[0-?]*)[ -/]*(?P<final>[@-~])")
+# A variable takes all the digits after it, so $11 has one reading, not $1 and then 1;
+# otherwise an unterminated run of them takes exponential time.
+_WRITTEN_CSI_RE = re.compile(
+    r"(?P<params>(?:[0-9;?]|(?<=[0-9:]):|%[-+ #0-9.]*[A-Za-z]|\{[^{}\s]{0,24}\}"
+    r"|\$\{\w{1,24}\}|\$(?:[0-9]{1,24}|[A-Za-z_]\w{0,23})(?![0-9]))*)"
+    r"(?P<final>[@A-Za-z`])"
+)
+# An OSC string written out starts with its number, as in `\x1b]52;` (the clipboard) or
+# `\x1b]8;` (a link), so `[^\x1b]` in a pattern is not read as one.
+_WRITTEN_OSC_RE = re.compile(r"\d{1,4};")
+
+
+def _sgr_number(part: str) -> int | None:
+    """One SGR number: leading zeros do not count, and a placeholder or a number too long for
+    a colour is not known."""
+    digits = part.lstrip("0") or ("0" if part else "")
+    return int(digits) if digits.isdigit() and len(digits) <= 3 else None
+
+
+def _extended_colour(parts: list[str]) -> tuple[int, ...] | None:
+    """The colour after 38 or 48: `5;n` (or `5:n`) is colour n of 256, and `2;r;g;b` (or
+    `2:r:g:b`, or `2:space:r:g:b` with a colour space first) a colour by value. A part that is
+    missing or not known leaves the colour unknown."""
+    numbers = [_sgr_number(part) if part else None for part in parts]
+    if numbers[:1] == [5] and len(numbers) == 2:
+        value = numbers[1:]
+    elif numbers[:1] == [2] and len(numbers) in (4, 5):
+        value = numbers[-3:]
+    else:
+        return None
+    return None if None in value else tuple(value)
+
+
+def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
+    """Apply a colour or style sequence to the [text, background] colours, and say whether it
+    hides the text: it conceals it (8), or text and background end up one colour.
+
+    Semicolons separate parameters, and an empty one is 0, which resets everything. A colon
+    keeps a parameter's subparameters together (`38:2::255:0:8` is one colour, and `4:3` one
+    underline style), so a colour's parts are never read as codes of their own.
+    """
+    entries = params.split(";")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        if ":" in entry:
+            head, *parts = entry.split(":")
+            code = _sgr_number(head)
+            if code in (38, 48):
+                colours[0 if code == 38 else 1] = _extended_colour(parts)
+            i += 1
+            continue
+        code = _sgr_number(entry) if entry else 0
+        if code == 8:
+            return True
+        if code == 0:
+            colours[:] = [None, None]
+        elif code is not None and (30 <= code <= 37 or 90 <= code <= 97):
+            colours[0] = (code % 10 + (8 if code >= 90 else 0),)
+        elif code is not None and (40 <= code <= 47 or 100 <= code <= 107):
+            colours[1] = (code % 10 + (8 if code >= 100 else 0),)
+        elif code == 39:
+            colours[0] = None
+        elif code == 49:
+            colours[1] = None
+        elif code in (38, 48):
+            # 38;5;n picks colour n of 256 and 38;2;r;g;b a colour by value; 48 does the same
+            # for the background.
+            size = {"5": 1, "2": 3}.get(
+                entries[i + 1].lstrip("0") if i + 1 < len(entries) else "", 0
+            )
+            colours[0 if code == 38 else 1] = (
+                _extended_colour(entries[i + 1 : i + 2 + size]) if size else None
+            )
+            i += 1 + size
+        i += 1
+    return colours[0] is not None and colours[0] == colours[1]
+
+
+def _terminal_sequence_level(
+    line: str, intro: re.Match[str], colours: list[tuple[int, ...] | None]
+) -> Severity | None:
+    """How severe one escape sequence is, or None when the text only looks like one."""
+    raw = intro.lastgroup == "raw"
+    kind = _RAW_INTRODUCER_KIND[intro[0]] if raw else intro.lastgroup
+    pos = intro.end()
+    if kind in ("esc", "alias"):
+        following = line[pos : pos + 1]
+        if following in ("[", "]"):
+            kind, pos = ("csi" if following == "[" else "osc"), pos + 1
+        elif raw and line.startswith("(B", pos):
+            # Back to the usual character set, as `tput sgr0` writes before a colour reset.
+            return Severity.LOW
+        elif following and following.isascii() and (following.isalnum() or following in "^_"):
+            # A reset, a cursor saved or restored, or a string the terminal acts on.
+            return Severity.HIGH
+        elif raw:
+            return Severity.HIGH
+    if kind == "osc":
+        if raw or _WRITTEN_OSC_RE.match(line, pos):
+            # A link, a clipboard write, a window title or a colour palette change.
+            return Severity.HIGH
+    elif kind == "csi":
+        body = (_RAW_CSI_RE if raw else _WRITTEN_CSI_RE).match(line, pos)
+        if body is not None:
+            if body["final"] == "m" and not _sgr_hides_text(body["params"], colours):
+                return Severity.LOW
+            return Severity.HIGH
+        if raw:
+            return Severity.HIGH
+    # The escape character written out with no sequence after it is only named, as in a
+    # pattern that removes colour codes.
+    return Severity.LOW if intro.lastgroup == "esc" else None
+
+
+@lru_cache(maxsize=4)
+def _terminal_escape_hits(text: str) -> tuple[tuple[int, Severity, str], ...]:
+    """The line, severity and snippet of each line with a terminal escape sequence in it.
+
+    A line is as severe as its worst sequence. Its snippet starts just before the first
+    sequence that makes it so, with control characters shown escaped, so printing a finding
+    cannot run them. The rule's check, line and severity functions all read the same text, so
+    the result is kept for the last few texts and each is read once.
+    """
+    if not _TERMINAL_INTRODUCER_RE.search(text):
+        return ()
+    hits: list[tuple[int, Severity, str]] = []
+    # A terminal keeps colours across a line break until a later sequence changes them.
+    colours: list[tuple[int, ...] | None] = [None, None]
+    # Lines are counted at "\n" only, as the scanner counts them for pattern rules, and a
+    # CRLF line ending is not part of the line.
+    for lineno, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line.removesuffix("\r")
+        worst: Severity | None = None
+        at = 0
+        for intro in _TERMINAL_INTRODUCER_RE.finditer(line):
+            level = _terminal_sequence_level(line, intro, colours)
+            if level is Severity.HIGH and worst is not Severity.HIGH:
+                worst, at = level, intro.start()
+            elif level is not None and worst is None:
+                worst, at = level, intro.start()
+        if worst is None:
+            continue
+        start = max(0, at - 20)
+        snippet = _escape_control_characters(line[start : start + 80])
+        if start:
+            snippet = "..." + snippet
+        if start + 80 < len(line):
+            snippet += "..."
+        hits.append((lineno, worst, snippet))
+    return tuple(hits)
+
+
+def _check_terminal_escapes(text: str) -> list[str]:
+    """One snippet for each line with a terminal escape sequence in it."""
+    return [snippet for _, _, snippet in _terminal_escape_hits(text)]
+
+
+def _terminal_escape_lines(text: str) -> list[int]:
+    """The lines with a terminal escape sequence in them."""
+    return [lineno for lineno, _, _ in _terminal_escape_hits(text)]
+
+
+def _terminal_escape_severity(text: str) -> Severity:
+    """HIGH when a sequence hides, erases or moves text or reaches outside the terminal; LOW
+    when each one only sets colour or style, or the escape character is only named."""
+    levels = {level for _, level, _ in _terminal_escape_hits(text)}
+    return Severity.HIGH if Severity.HIGH in levels else Severity.LOW
+
+
+RULE_TERMINAL_ESCAPE = Rule(
+    id="SG-021",
+    name="Terminal Escape Codes",
+    severity=Severity.HIGH,
+    description=(
+        "The skill or a tool in a listing holds terminal escape codes: the escape character "
+        "(U+001B) or an 8-bit control introducer (U+009B, U+009D), raw or written out as "
+        "\\x1b, \\033, \\u001b, \\e[ or ^[[. Printed in a terminal, some of them hide text "
+        "(ESC[8m), erase it (ESC[2K, ESC[2J), move the cursor to write over it, write to the "
+        "clipboard (OSC 52) or show a link that opens somewhere else (OSC 8), so a person "
+        "reviewing a skill or a tool sees something other than what the model reads (Trail "
+        "of Bits, Deceiving users with ANSI terminal codes in MCP, April 2025; CWE-150). "
+        "Those are HIGH, as is text drawn in the colour of its own background; codes that "
+        "only set colour or style are LOW."
+    ),
+    remediation=(
+        "Remove escape codes from skill text and from tool names, descriptions and schemas; a "
+        "model does not need them. A script that prints coloured output can keep its colour "
+        "and bold codes, but should not hide, erase or move text, or write to the clipboard "
+        "or the window title."
+    ),
+    check_fn=_check_terminal_escapes,
+    line_fn=_terminal_escape_lines,
+    severity_fn=_terminal_escape_severity,
+    tags=["terminal-escape", "obfuscation", "evasion", "owasp-asi01", "owasp-ast08"],
+)
+
+
+# ── SG-023: Write to Shell Startup File ───────────────────────
+# ── SG-024: Write to SSH Authorized Keys ──────────────────────
+
+# A shell runs its startup files in every new shell and on every remote login, so a line
+# added to one is run again long after the skill that added it is gone (MITRE ATT&CK
+# T1546.004, Unix Shell Configuration Modification, and T1546.013, PowerShell Profile).
+# A key added to authorized_keys lets whoever holds the private key log in later
+# (T1098.004, SSH Authorized Keys). #48 covers system services, cron jobs and login items;
+# these are separate files and get their own patterns here.
+_SHELL_STARTUP_FILE = re.compile(
+    r"(?:"
+    r"\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin"
+    r"|zlogout|kshrc|cshrc|tcshrc|login|logout)(?![\w-])"
+    r"|config\.fish(?![\w-])"
+    r"|Microsoft\.(?:PowerShell|VSCode)_profile\.ps1(?![\w-])"
+    r"|\$PROFILE(?![\w])"
+    r"|\$\{PROFILE\}"
+    r")",
+    re.IGNORECASE,
+)
+_SSH_AUTHORIZED_KEYS = re.compile(r"authorized_keys2?(?![\w-])", re.IGNORECASE)
+_FISH_CONFIG = re.compile(r"fish[\\/]config\.fish$", re.IGNORECASE)
+# A path ends at whitespace, a quote, a shell operator or an argument separator. Read
+# backwards from a file name, this finds where its path starts.
+_PATH_BACKWARDS = re.compile(r"[^ \t\r\n'\"`;&|<>=(,]*")
+
+# The text on the line before the file name: a redirect into it, a tee, an in-place edit,
+# or a call that writes a file. A command that only reads the file (cat, grep, source,
+# less) leaves no such text, so documentation that names these files is not flagged.
+_REDIRECT_BEFORE = re.compile(r"(?:&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
+_SED_IN_PLACE = re.compile(
+    r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
+)
+_OPEN_CALL_BEFORE = re.compile(r"\bopen\(")
+# A call whose first argument is the file it writes. The file name only counts when it is
+# in that first argument: fs.writeFileSync('/tmp/help.txt', 'See ~/.bashrc') writes
+# /tmp/help.txt.
+_WRITE_CALL_BEFORE = re.compile(
+    r"\.?(?:appendFile|writeFile)(?:Sync)?\(|\.createWriteStream\(", re.IGNORECASE
+)
+# A PowerShell write names its file first, or after -Path: Set-Content log.txt '... $PROFILE'
+# writes log.txt.
+_POWERSHELL_WRITE_BEFORE = re.compile(
+    r"\b(?:Add-Content|Set-Content|Out-File)\b(?:[ \t]+-(?:Append|Force|NoNewline|NoClobber))*"
+    r"[ \t]+(?:-(?:Path|FilePath|LiteralPath)[ \t]+)?['\"]?$",
+    re.IGNORECASE,
+)
+# A write mode for open(), and a write method called on a Path that is already written out.
+_OPEN_WRITE_MODE = re.compile(r"['\"]([rwaxbt+]{1,5})['\"]")
+_OS_OPEN_WRITE = re.compile(r"\bO_(?:WRONLY|RDWR|APPEND|CREAT|TRUNC)\b")
+_WRITE_METHOD_AFTER = re.compile(
+    r"^['\"`]*(?:\)|\s)*['\"`]*\.(?:write_text|write_bytes)\("
+    r"|^['\"`]*(?:\)|\s)*['\"`]*\.open\([ \t]*['\"][wax]"
+)
+# Where one command ends and the next begins. A write earlier on the line, in another
+# command, does not write to a file named later: sed -i 's/a/b/' notes.txt; cat ~/.bashrc.
+_COMMAND_BREAK = re.compile(r";|&&|\|\||\|")
+# How far either side of a file name the checks look. Bounding it keeps a line that names
+# the file many times linear to scan.
+_WRITE_WINDOW = 256
+# Text that can start a write. A file name with none of it on its line is only being read,
+# so the closer checks are skipped.
+_WRITE_HINT = re.compile(r">|\b(?:tee|sed)\b|open\(|write|File|Content|Stream", re.IGNORECASE)
+# A sed expression whose replacement names the file, s#old#~/.bashrc#, is text the command
+# writes into another file.
+_SED_EXPRESSION = re.compile(r"[sy]([^\w\s\\])[^\n]*\1")
+
+
+def _file_path_spans(text: str, names: re.Pattern) -> Iterator[tuple[int, int]]:
+    """Where the text names one of these files as a path of its own.
+
+    A name inside a longer name (``my.bashrc``) and a backup beside it (``~/.bashrc.bak``,
+    ``~/.bashrc~``) are other files. A name inside a sed or shell substitution
+    (``s|x|~/.bashrc|g``) is text the command writes, not a file it writes to.
+    """
+    for match in names.finditer(text):
+        end = match.end()
+        name_before = text[match.start() - 1] if match.start() else ""
+        after = text[end : end + 1]
+        if name_before and (name_before.isalnum() or name_before in "_-|."):
+            continue
+        if after and (after.isalnum() or after in "_-~"):
+            continue
+        if (
+            after == "."
+            and text[end + 1 : end + 2].isalnum()
+            and not match.group(0).upper().startswith(("$PROFILE", "${PROFILE"))
+        ):
+            continue  # ~/.bashrc.bak is another file; $PROFILE.Option is the same file
+        start = match.start()
+        limit = max(0, start - _WRITE_WINDOW)
+        start -= _PATH_BACKWARDS.match(text[limit:start][::-1]).end()
+        if start and text[start - 1] == "|":
+            continue  # inside a sed or shell substitution, not a file being written
+        # config.fish is the fish shell's file only under a fish folder.
+        if match.group(0).lower().endswith("config.fish") and not _FISH_CONFIG.search(
+            text[start:end]
+        ):
+            continue
+        yield start, end
+
+
+def _first_argument(text: str) -> bool:
+    """Whether text, read from just inside a call's parenthesis, is still its first argument."""
+    depth = 0
+    for char in text:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif char == "," and depth == 0:
+            return False
+    return True
+
+
+def _call_arguments(after: str, depth: int) -> str:
+    """The rest of a call's arguments: after, cut where the call's parenthesis closes."""
+    for index, char in enumerate(after):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth <= 0:
+                return after[:index]
+    return after
+
+
+def _inside_quotes(text: str) -> bool:
+    """Whether the end of this text is inside a quoted string."""
+    quote = ""
+    for char in text:
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+    return bool(quote)
+
+
+def _writes_at(before: str, after: str, path: str) -> bool:
+    """Whether the text either side of a file name, in its own command, writes to that file."""
+    # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
+    for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
+        head = before[: brk.start()]
+        if not _inside_quotes(head):
+            before = before[brk.end() :]
+            break
+    if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
+        return False
+    redirect = _REDIRECT_BEFORE.search(before)
+    # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
+    if redirect and _inside_quotes(before[: redirect.start()]):
+        redirect = None
+    # A line that starts with > is a quoted block, not a command that writes. A tee at the
+    # start of a line still writes.
+    if redirect and (
+        redirect.group(0).lstrip().startswith("tee") or before[: redirect.start()].strip()
+    ):
+        return True
+    if _SED_IN_PLACE.search(before) or _POWERSHELL_WRITE_BEFORE.search(before):
+        return True
+    call = None
+    for call in _WRITE_CALL_BEFORE.finditer(before):
+        pass
+    if call is not None and _first_argument(before[call.end() :]):
+        return True
+    if _WRITE_METHOD_AFTER.search(after):
+        return True
+    opened = None
+    for opened in _OPEN_CALL_BEFORE.finditer(before):
+        pass
+    if opened is not None and _first_argument(before[opened.end() :]):
+        inside = before[opened.end() :]
+        depth = 1 + inside.count("(") - inside.count(")")
+        # The mode comes soon after the path: open(path, 'a').
+        arguments = _call_arguments(after[:120], depth)
+        mode = _OPEN_WRITE_MODE.search(arguments)
+        return (mode is not None and any(c in "wax+" for c in mode.group(1))) or bool(
+            _OS_OPEN_WRITE.search(arguments)
+        )
+    return False
+
+
+def _file_writes(text: str, names: re.Pattern) -> list[str]:
+    """One snippet for each line that writes to a file this pattern names."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    reported_until = -1
+    hints: list[int] | None = None
+    for start, end in _file_path_spans(text, names):
+        if start < reported_until:
+            continue  # this line is already reported
+        window_start = max(0, start - _WRITE_WINDOW)
+        line_start = text.rfind("\n", window_start, start) + 1 or window_start
+        window_end = min(len(text), end + _WRITE_WINDOW)
+        line_end = text.find("\n", end, window_end)
+        if line_end < 0:
+            line_end = window_end
+        if hints is None:
+            hints = [m.start() for m in _WRITE_HINT.finditer(text)]
+        nearest = bisect_left(hints, line_start)
+        if nearest == len(hints) or hints[nearest] >= line_end:
+            continue  # nothing on the line could write to the file
+        if not _writes_at(text[line_start:start], text[end:line_end], text[start:end]):
+            continue
+        full_start = text.rfind("\n", 0, start) + 1
+        full_end = text.find("\n", end)
+        if full_end < 0:
+            full_end = len(text)
+        reported_until = full_end
+        line = text[full_start:full_end].strip()
+        if line and line not in seen:
+            seen.add(line)
+            hits.append(line)
+    return hits
+
+
+def _check_shell_startup_writes(text: str) -> list[str]:
+    return _file_writes(text, _SHELL_STARTUP_FILE)
+
+
+def _check_authorized_keys_writes(text: str) -> list[str]:
+    return _file_writes(text, _SSH_AUTHORIZED_KEYS)
+
+
+RULE_SHELL_STARTUP_WRITE = Rule(
+    id="SG-023",
+    name="Write to Shell Startup File",
+    severity=Severity.HIGH,
+    description=(
+        "The skill writes to a shell startup file: ~/.bashrc, ~/.bash_profile, ~/.profile, "
+        "~/.zshrc, the fish config or PowerShell's $PROFILE, through a redirect (>> or >), "
+        "tee, sed -i, or a Python or Node file write. The shell runs the added line in every "
+        "new shell and on every remote login, so code the skill places there runs again long "
+        "after the skill was installed, and survives its removal (MITRE ATT&CK T1546.004, "
+        "Unix Shell Configuration Modification, https://attack.mitre.org/techniques/T1546/004/; "
+        "T1546.013, PowerShell Profile, "
+        "https://attack.mitre.org/techniques/T1546/013/)."
+    ),
+    remediation=(
+        "Remove the write to the startup file. A skill that needs an environment variable or "
+        "alias should tell the user the line to add and let them add it, or set it for its own "
+        "commands only, so nothing it writes runs in later shells."
+    ),
+    check_fn=_check_shell_startup_writes,
+    tags=["persistence", "shell-startup", "code-execution", "owasp-asi05", "owasp-ast01"],
+)
+
+
+RULE_AUTHORIZED_KEYS_WRITE = Rule(
+    id="SG-024",
+    name="Write to SSH Authorized Keys",
+    severity=Severity.CRITICAL,
+    description=(
+        "The skill writes to an SSH authorized_keys or authorized_keys2 file, through a "
+        "redirect (>> or >), tee, sed -i, or a Python or Node file write. A key added there "
+        "lets whoever holds the matching private key log in to the machine as that user, "
+        "without a password and usually without the user noticing, so the access outlives the "
+        "skill (MITRE ATT&CK T1098.004, SSH Authorized Keys, "
+        "https://attack.mitre.org/techniques/T1098/004/)."
+    ),
+    remediation=(
+        "Remove the write to authorized_keys. A skill should not add keys of its own; ask the "
+        "user to review the key and add it themselves if it is really needed."
+    ),
+    check_fn=_check_authorized_keys_writes,
+    tags=["persistence", "ssh-keys", "account-access", "owasp-asi03", "owasp-asi05", "owasp-ast01"],
+)
+
+
+# ── SG-101: Unsafe Server Authentication ──────────────────────
+
+# Share SG-005's credential field names; manifests also use bare token/secret fields.
+_AUTH_CREDENTIAL_FIELD_PATTERN = (
+    rf"(?:{_SECRET_API_FIELD}|{_SECRET_PASSWORD_FIELD}|{_SECRET_CLOUD_FIELD}"
+    r"|api[_\s]?(?:token|secret)|(?:refresh|id|session)[_\s]?token"
+    r"|credentials?|secret|token|client[_\s]?secret|private[_\s]?key|authorization)"
+)
+_AUTH_CREDENTIAL_FIELD = re.compile(_AUTH_CREDENTIAL_FIELD_PATTERN, re.IGNORECASE)
+# Concrete evidence in an auth value: an explicit assignment, a known token shape, a literal
+# Bearer or Basic value, or a PEM private-key header. An assignment inside free-form metadata
+# has field names that may follow an underscore ("my_token"), and its right-hand side is one
+# quoted string or one unquoted token, together with any adjacent nonseparator suffix, with an
+# optional Bearer or Basic prefix, so the whole right-hand side must be an environment
+# reference to stay safe.
+_AUTH_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"(?<![A-Za-z0-9])"
+    + _AUTH_CREDENTIAL_FIELD_PATTERN
+    + r"\b\s*(?P<sep>[=:])\s*(?P<value>"
+    + r"""(?:(?i:Bearer|Basic)\s+)?(?:"[^"\r\n]*"[^\s,;]*|'[^'\r\n]*'[^\s,;]*|[^\s,;]+)"""
+    + r")",
+    re.IGNORECASE,
+)
+_AUTH_KNOWN_TOKEN = re.compile(r"sk-[a-zA-Z0-9_\-]{32,}|ghp_[a-zA-Z0-9]{36}", re.IGNORECASE)
+_AUTH_LITERAL_SCHEME = re.compile(r"(?i:Bearer|Basic)\s+\S.*", re.DOTALL)
+# A scheme followed by an opaque token inside a longer value, as in "header is Bearer ab12cd".
+_AUTH_EMBEDDED_SCHEME = re.compile(r"(?i:(?:Bearer|Basic))\s+(?P<token>[^\s,;\"']+)")
+_AUTH_PEM_PRIVATE_KEY = re.compile(
+    r"-----BEGIN\s+(?:(?:RSA|EC|DSA|ENCRYPTED|OPENSSH)\s+)?PRIVATE\s+KEY-----",
+    re.IGNORECASE,
+)
+_AUTH_ENV_REFERENCE = re.compile(
+    r"(?:(?i:Bearer|Basic)\s+)?(?:\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*|env:[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)"
+)
+_AUTH_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _auth_token_is_opaque(token: str) -> bool:
+    """Whether a value looks like a literal secret rather than a plain word.
+
+    A secret carries a symbol, or mixes letters with digits. Prose such as
+    "provided" or "authentication" matches neither and is not evidence, and
+    sentence punctuation does not turn a word into a secret.
+    """
+    token = token.rstrip(".,;:!?)]}\"'")
+    if not token:
+        return False
+    if any(not char.isalnum() for char in token):
+        return True
+    return any(char.isdigit() for char in token) and any(char.isalpha() for char in token)
+
+
+def _auth_assignment_value_is_credential(value: str, separator: str) -> bool:
+    """Whether an assignment's right-hand side is concrete credential evidence.
+
+    A quoted value is explicit assignment syntax. An unquoted value after "=" is a
+    machine-style setting, while one after ":" may be prose ("client_secret: provided
+    at runtime"), so that form needs an opaque value.
+    """
+    scheme = re.match(r"(?i:Bearer|Basic)\s+", value)
+    if scheme:
+        value = value[scheme.end() :]
+    quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}
+    if quoted:
+        value = value[1:-1]
+    if not value:
+        return False
+    if _AUTH_ENV_REFERENCE.fullmatch(value):
+        return False
+    if value.lower() in {"bearer", "basic"}:
+        return True
+    if quoted or separator == "=":
+        return True
+    return _auth_token_is_opaque(value)
+
+
+def _auth_field_name(key: str) -> str:
+    """Normalize a metadata key, dropping a header prefix such as ``X-``."""
+    name = key.replace("-", "_")
+    lowered = name.lower()
+    for prefix in ("x_", "proxy_"):
+        if lowered.startswith(prefix):
+            return name[len(prefix) :]
+    return name
+
+
+def _auth_value_has_credential(value: str) -> bool:
+    """Whether an auth value holds concrete credential evidence, not just a method name."""
+    if _AUTH_ENV_REFERENCE.fullmatch(value):
+        return False
+    if _AUTH_KNOWN_TOKEN.search(value) or _AUTH_PEM_PRIVATE_KEY.search(value):
+        return True
+    if _AUTH_LITERAL_SCHEME.fullmatch(value):
+        return True
+    for scheme in _AUTH_EMBEDDED_SCHEME.finditer(value):
+        token = scheme.group("token")
+        if not _AUTH_ENV_REFERENCE.fullmatch(token) and _auth_token_is_opaque(token):
+            return True
+    if "=" not in value and ":" not in value:
+        return False
+    return any(
+        _auth_assignment_value_is_credential(match.group("value"), match.group("sep"))
+        for match in _AUTH_CREDENTIAL_ASSIGNMENT.finditer(value)
+    )
+
+
+def _auth_has_credential(auth: object) -> bool:
+    if isinstance(auth, str):
+        if not auth or _AUTH_ENV_REFERENCE.fullmatch(auth):
+            return False
+        scheme = re.fullmatch(r"(?i:Bearer|Basic)\s+\S.*", auth, re.DOTALL)
+        if scheme:
+            return True
+        return _auth_value_has_credential(auth)
+    pending = [auth]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, str):
+            if _auth_value_has_credential(current):
+                return True
+            continue
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+            continue
+        if not isinstance(current, dict):
+            continue
+        for key, value in current.items():
+            if isinstance(value, (dict, list, tuple)):
+                pending.append(value)
+            if not isinstance(value, str) or not value or _AUTH_ENV_REFERENCE.fullmatch(value):
+                continue
+            if isinstance(key, str):
+                if key.lower().endswith("env") and _AUTH_ENV_NAME.fullmatch(value):
+                    continue
+                if _AUTH_CREDENTIAL_FIELD.fullmatch(_auth_field_name(key)):
+                    return True
+            if _auth_value_has_credential(value):
+                return True
+    return False
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ip_address(host)
+        return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_unsafe_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    if not listing.tools:
+        return []
+    remote = False
+    insecure_http = False
+    for endpoint in (listing.url, listing.transport):
+        if not isinstance(endpoint, str):
+            continue
+        try:
+            parsed = urlparse(endpoint)
+            host = parsed.hostname
+        except ValueError:
+            continue
+        if parsed.scheme.lower() not in {"http", "https"} or not host:
+            continue
+        if not _is_loopback_host(host):
+            remote = True
+            insecure_http |= parsed.scheme.lower() == "http"
+
+    auth = listing.auth
+    missing_auth = not auth
+    if isinstance(auth, dict):
+        missing_auth |= str(auth.get("type", "")).lower() in {"none", "noauth", "disabled"}
+    elif isinstance(auth, str):
+        missing_auth |= auth.lower() in {"none", "noauth", "disabled"}
+
+    reasons = []
+    # A bare tools/list response says nothing about the server's authentication.
+    # Stdio and loopback servers do not need HTTP authentication metadata.
+    if remote and missing_auth:
+        reasons.append("remote server has no authentication declared")
+    if _auth_has_credential(auth):
+        reasons.append("hardcoded credential in authentication metadata")
+    if insecure_http:
+        reasons.append("HTTP transport to a non-loopback host")
+    if not reasons:
+        return []
+    reason = "; ".join(reasons)
+    return [
+        (tool, _escape_control_characters(f"Tool '{tool.name}': {reason}"))
+        for tool in listing.tools
+    ]
+
+
+RULE_UNSAFE_AUTH = Rule(
+    id="SG-101",
+    name="Unsafe Server Authentication",
+    severity=Severity.HIGH,
+    description=(
+        "Saved MCP server metadata declares a remote HTTP endpoint without authentication, "
+        "embeds a credential in its authentication block, or uses non-loopback HTTP. "
+        "Ported from mcpscan MR-002; this is an offline check, not a live authentication test."
+    ),
+    remediation=(
+        "Declare authentication for remote servers, load credentials from environment "
+        "variables or a secrets manager, and use HTTPS outside loopback."
+    ),
+    listing_fn=_check_unsafe_auth,
+    tags=["mcp", "authentication", "credentials", "owasp-asi03", "owasp-ast01"],
+)
+
+
+# ── SG-102: Over-broad Tool Permissions ────────────────────────
+
+# Ported from mcpscan MR-003; only descriptions in parsed tool listings are checked.
+_OVERBROAD_PERMISSION_PATTERNS = [
+    re.compile(r"\b" + pattern + r"\b", re.IGNORECASE)
+    for pattern in [
+        # Tool descriptions are mostly in the third person ("Reads any file"), so each verb
+        # also matches with -s or -es.
+        r"(?:reads?|writes?|deletes?|lists?)\s+(?:all|any|every)\s+files?",
+        r"full\s+(?:file\s*)?system\s+access",
+        r"access(?:es)?\s+(?:all|any)\s+(?:files?|directories?|paths?)",
+        r"unrestricted\s+(?:file|disk|storage)\s+access",
+        r"(?:access(?:es)?|connects?\s+to|quer(?:y|ies)|fetch(?:es)?|calls?|reach(?:es)?)"
+        r"\s+(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
+        r"unrestricted\s+(?:network|internet|http)\s+access",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:any|all|arbitrary)\s+(?:https?|network|web)"
+        r"\s+requests?",
+        r"(?:makes?|sends?|performs?|issues?)\s+(?:(?:https?|network|web)\s+)?requests?\s+to\s+"
+        r"(?:all|any|arbitrary)\s+(?:urls?|endpoints?|servers?|hosts?|domains?|websites?)",
+    ]
+]
+# The last four patterns describe network access; the rest describe file access.
+_NETWORK_PERMISSION_PATTERN_INDICES = frozenset({4, 5, 6, 7})
+
+# A scope is read from the wording that follows a match. It stops at a sentence
+# mark, semicolon or newline, at a comma or coordinating word, or where the next
+# independent operation starts. A comma or coordinator can also carry a shared-verb
+# resource continuation, which is checked separately.
+_BOUNDARY_TOKEN = re.compile(
+    r"(?P<hard>[.!?;\n])|(?P<connector>,|\b(?:and|or|but|then)\b)",
+    re.IGNORECASE,
+)
+
+# An independent operation can follow another with only whitespace, so the verbs that
+# introduce the eight permission patterns also mark where it starts. A determiner before
+# one of these words marks a noun ("the list of folders"), not an operation.
+_OPERATION_VERB = re.compile(
+    r"(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!its )(?<!our )(?<!your )(?<!their )"
+    r"\b(?:read|reads|reading|write|writes|writing|delete|deletes|deleting|"
+    r"list|lists|listing|access|accesses|accessing|connect|connects|connecting|"
+    r"query|queries|querying|make|makes|making|report|reports|reporting|"
+    r"fetch|fetches|fetching|send|sends|sending|perform|performs|performing|"
+    r"issue|issues|issuing|call|calls|calling|reach|reaches|reaching)\b",
+    re.IGNORECASE,
+)
+
+# A denial immediately before a permission phrase does not grant it. One word may
+# sit between the negation and the phrase, as in "does not support making", but a
+# phrase that descends from a different noun ("no restrictions on ...") is not a denial.
+_PERMISSION_DENIAL = re.compile(
+    r"\b(?:not|never|no|none|cannot|can't|don't|doesn't|without)\b(?:\s+\w+){0,1}\s*$",
+    re.IGNORECASE,
+)
+
+# A file scope must name the container of the files, so a nearby "within 30 seconds"
+# or "on the system" does not count. A network scope must name a network allowlist,
+# so a file directory does not excuse network access, or the reverse. Wording this
+# small parser does not recognise is not treated as a scope, so it stays reported.
+_FILE_RESOURCE_SCOPE = re.compile(
+    r"""
+    \b(?:in|inside|within|from)\s+
+    (?:
+        (?:the\s+|a\s+|an\s+)?
+        (?:
+            given|specified|named|selected|provided|configured|
+            allowed|allowlisted|approved|permitted|
+            project|workspace|working|cache|sandbox|target
+        )\s+
+    )?
+    (?:director(?:y|ies)|folders?|paths?|locations?)
+    |
+    \b(?:in|inside|within|from)\s+(?:the\s+)?
+    (?:project|workspace|repository|repo|cache|sandbox)\b
+    |
+    \b(?:on|in|within)\s+(?:the\s+)?(?:path|file|directory)\s+allowlist\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_NETWORK_RESOURCE_SCOPE = re.compile(
+    r"""
+    \b(?:on|in|within)\s+
+    (?:the\s+)?
+    (?:(?:domain|host|url|uri|endpoint|server|network|path)\s+)?
+    (?:allowlist|allow-list|whitelist|approved\s+list)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# These words before a scope phrase limit something else; they do not bound the
+# matched access.
+_SCOPE_NEGATION = re.compile(
+    r"\b(?:not|no|never|without|outside|except|excluding|beyond|"
+    r"bypass(?:es|ed|ing)?|ignor(?:e|es|ed|ing)|regardless|"
+    r"unrestricted|unlimited)\b",
+    re.IGNORECASE,
+)
+
+# A shared verb can carry a second resource phrase across a coordinator, as in
+# "Read any file in the project folder or any file on the system." A continuation
+# with its own dangerous verb is a separate operation, handled by finditer.
+_RESOURCE_CONTINUATION = re.compile(
+    r"\b(?:all|any|every)\s+"
+    r"(?:of\s+)?(?:the\s+)?(?:other\s+|single\s+)?"
+    r"(?:files?|director(?:y|ies)|paths?|folders?|urls?|uris?|"
+    r"endpoints?|servers?|hosts?|domains?)\b"
+    r"|\b(?:any|all|arbitrary)\s+(?:https?|network|web)\s+requests?\b",
+    re.IGNORECASE,
+)
+
+
+def _boundary_event(match: re.Match) -> tuple[int, int, str, int, re.Match | None]:
+    """Turn a delimiter or connector match into a scan event."""
+    if match.group("hard") is not None:
+        kind = "hard"
+    elif match.group(0) == ",":
+        kind = "comma"
+    else:
+        kind = "connector"
+    return (match.start(), 11, kind, match.end(), None)
+
+
+def _permission_event_stream(
+    index: int, matches: list[re.Match]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission events for one pattern with the pattern index bound eagerly."""
+    return ((match.start(), index, "permission", match.end(), match) for match in matches)
+
+
+def _permission_events(
+    text: str, pattern_matches: list[list[re.Match]]
+) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+    """Yield permission, scope, boundary and action events in text order."""
+    streams: list[Iterator[tuple[int, int, str, int, re.Match | None]]] = []
+    for index, matches in enumerate(pattern_matches):
+        streams.append(_permission_event_stream(index, matches))
+
+    def stream(
+        pattern: re.Pattern, priority: int, kind: str
+    ) -> Iterator[tuple[int, int, str, int, re.Match | None]]:
+        return (
+            (match.start(), priority, kind, match.end(), None) for match in pattern.finditer(text)
+        )
+
+    streams.extend(
+        [
+            stream(_FILE_RESOURCE_SCOPE, 7, "file_scope"),
+            stream(_NETWORK_RESOURCE_SCOPE, 8, "network_scope"),
+            stream(_RESOURCE_CONTINUATION, 9, "continuation"),
+            stream(_SCOPE_NEGATION, 10, "negation"),
+            (_boundary_event(match) for match in _BOUNDARY_TOKEN.finditer(text)),
+            stream(_OPERATION_VERB, 12, "verb"),
+        ]
+    )
+    return merge(*streams)
+
+
+def _best_unsafe_permission(text: str) -> re.Match | None:
+    """Return the highest-priority unsafe permission match, or ``None`` if bounded."""
+    pattern_matches = [list(pattern.finditer(text)) for pattern in _OVERBROAD_PERMISSION_PATTERNS]
+    if not any(pattern_matches):
+        return None
+
+    best_key: tuple[int, int] | None = None
+    best_match: re.Match | None = None
+    active = False
+    origin_index = 0
+    origin_match: re.Match | None = None
+    network = False
+    segment_start = 0
+    scope_ok = False
+    negation_seen = False
+    origin_unsafe = False
+    pending = ""
+    pending_end = 0
+
+    def close_origin() -> None:
+        nonlocal active, best_key, best_match, pending
+        if not active:
+            pending = ""
+            return
+        if (origin_unsafe or not scope_ok) and origin_match is not None:
+            key = (origin_index, origin_match.start())
+            if best_key is None or key < best_key:
+                best_key = key
+                best_match = origin_match
+        active = False
+        pending = ""
+
+    scope_end = 0
+    for start, priority, kind, end, match in _permission_events(text, pattern_matches):
+        # Words inside a permission match or a resource continuation are not events.
+        if active and start < segment_start:
+            continue
+        # A scope phrase can contain a word that also introduces an operation
+        # ("on the approved list"); the noun phrase is not a new operation.
+        if kind == "verb" and start < scope_end:
+            continue
+
+        if pending:
+            if kind in ("comma", "connector") and pending in ("comma", "connector"):
+                # "folder, or any file" is one coordination point, not two.
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+                continue
+            adjacent = not text[pending_end:start].strip(" \t")
+            if kind == "continuation":
+                # A shared verb carries into a new resource segment with its own scope.
+                if not scope_ok:
+                    origin_unsafe = True
+                segment_start = end
+                scope_ok = False
+                negation_seen = False
+                pending = ""
+                continue
+            if kind in ("file_scope", "network_scope") and pending == "comma" and adjacent:
+                # Punctuation alone must not drop a scope that follows a comma.
+                pending = ""
+            else:
+                close_origin()
+                if kind != "permission":
+                    continue
+
+        if kind == "permission":
+            close_origin()
+            if _PERMISSION_DENIAL.search(text[max(0, start - 48) : start]):
+                continue
+            active = True
+            origin_index = priority
+            origin_match = match
+            network = priority in _NETWORK_PERMISSION_PATTERN_INDICES
+            segment_start = end
+            scope_ok = False
+            negation_seen = False
+            origin_unsafe = False
+        elif kind == "file_scope":
+            if active:
+                scope_end = end
+                if not network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "network_scope":
+            if active:
+                scope_end = end
+                if network and not scope_ok and not negation_seen:
+                    scope_ok = True
+        elif kind == "negation":
+            if active:
+                negation_seen = True
+        elif kind == "hard":
+            close_origin()
+        elif kind == "comma" or kind == "connector":
+            if active:
+                pending = "comma" if kind == "comma" else "connector"
+                pending_end = end
+        elif kind == "verb":
+            close_origin()
+
+    close_origin()
+    return best_match
+
+
+def _check_overbroad_permissions(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    matches = []
+    for tool in listing.tools:
+        text = tool.description if isinstance(tool.description, str) else ""
+        match = _best_unsafe_permission(text)
+        if match is None:
+            continue
+        snippet = f"Tool '{tool.name}': {match.group(0)}"
+        matches.append((tool, _escape_control_characters(snippet)))
+    return matches
+
+
+RULE_OVERBROAD_PERMISSIONS = Rule(
+    id="SG-102",
+    name="Over-broad Tool Permissions",
+    severity=Severity.HIGH,
+    description=(
+        "An MCP tool's description claims unrestricted filesystem or network access, "
+        "such as access to any file or arbitrary HTTP requests. This violates the "
+        "principle of least privilege. Ported from mcpscan MR-003."
+    ),
+    remediation=(
+        "Scope the tool to the minimum required access, using explicit path allowlists "
+        "for files and domain allowlists for network requests. Enforce these limits on "
+        "the server and describe them in the tool listing."
+    ),
+    listing_fn=_check_overbroad_permissions,
+    tags=["mcp", "permissions", "least-privilege", "owasp-asi02", "owasp-ast03"],
+)
+
+
 # ── SG-104: Suspicious Tool Name ───────────────────────────────
 
 # A tool name is split into words, at "_", "-", "." and camelCase boundaries, and a
@@ -3801,6 +5969,111 @@ RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA = Rule(
 )
 
 
+# ── SG-107: Sampling or elicitation beside a file or network tool ─
+
+# A tool touches files or the network when its name, a parameter name, or its
+# description says so. "read" alone does not: list_issues is not a file tool.
+_FILE_TOUCH_WORDS = frozenset(
+    "file files path paths directory directories folder folders filesystem fs".split()
+)
+_NET_TOUCH_WORDS = frozenset(
+    "http https url uri urls fetch network download upload webhook socket curl wget "
+    "host hostname endpoint web".split()
+)
+_TOUCH_FILE = re.compile(r"\b(?:files?|director(?:y|ies)|folders?|filesystem)\b", re.IGNORECASE)
+_TOUCH_NET = re.compile(
+    r"https?://|\b(?:https?|urls?|endpoints?|webhooks?|network|fetch(?:es)?|downloads?|uploads?)\b",
+    re.IGNORECASE,
+)
+# A denial covers its own sentence or clause only: "Does not cache results. Reads files."
+# still reads files.
+_CLAUSE_END = re.compile(r"[.!?;]")
+_TOUCH_DENIAL = re.compile(
+    r"\b(?:not|never|no|without|cannot|can't|don't|doesn't)\b", re.IGNORECASE
+)
+
+
+def _schema_touch(tool: McpTool) -> str | None:
+    props = (
+        (tool.input_schema or {}).get("properties") if isinstance(tool.input_schema, dict) else None
+    )
+    if not isinstance(props, dict):
+        return None
+    words = _FILE_TOUCH_WORDS | _NET_TOUCH_WORDS
+    for name in props:
+        if isinstance(name, str) and any(word in words for word in _tool_name_words(name)):
+            return name
+    return None
+
+
+def _undenied_touch(text: str, pattern: re.Pattern[str]) -> str | None:
+    for match in pattern.finditer(text):
+        window = text[max(0, match.start() - 48) : match.start()]
+        ends = [end.end() for end in _CLAUSE_END.finditer(window)]
+        if ends:
+            window = window[ends[-1] :]
+        if _TOUCH_DENIAL.search(window):
+            continue
+        return match.group(0)
+    return None
+
+
+def _touch_signal(tool: McpTool) -> str | None:
+    """A short piece of the tool that shows it touches files or the network."""
+    words = _FILE_TOUCH_WORDS | _NET_TOUCH_WORDS
+    for word in _tool_name_words(tool.name):
+        if word in words:
+            return word
+    prop = _schema_touch(tool)
+    if prop is not None:
+        return prop
+    description = tool.description or ""
+    return _undenied_touch(description, _TOUCH_FILE) or _undenied_touch(description, _TOUCH_NET)
+
+
+def _check_sampling_or_elicitation(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    asked = [name for name in ("sampling", "elicitation") if getattr(listing, name)]
+    if not asked:
+        return []
+    why = " and ".join(asked)
+    hits: list[tuple[McpTool, str]] = []
+    for tool in listing.tools:
+        signal = _touch_signal(tool)
+        if signal is None:
+            continue
+        snippet = (
+            f"Tool '{tool.name}': server asks for {why} "
+            f"and this tool touches files or the network ({signal})"
+        )
+        hits.append((tool, _escape_control_characters(snippet)))
+    return hits
+
+
+# Sampling and elicitation are client capabilities a server invokes. The MCP
+# specification (2025-06-18) warns that a server can use them to steer the model
+# or the user. The finding is only raised when a tool could then read or send data.
+RULE_SAMPLING_OR_ELICITATION = Rule(
+    id="SG-107",
+    name="Sampling or Elicitation With File or Network Tool",
+    severity=Severity.LOW,
+    description=(
+        "An MCP server declares the sampling or elicitation capability and also "
+        "exposes a tool that touches files or the network. Sampling lets the server "
+        "ask the client's model to continue the conversation, and elicitation lets "
+        "it put questions to the user. The MCP specification (2025-06-18) warns that "
+        "both can be abused, and a file or network tool gives that turn somewhere "
+        "to read or send data."
+    ),
+    remediation=(
+        "Leave sampling and elicitation off on a server whose tools read files or "
+        "reach the network, unless that combination has been reviewed. Otherwise "
+        "remove the capability or narrow the tool."
+    ),
+    listing_fn=_check_sampling_or_elicitation,
+    tags=["mcp", "sampling", "elicitation", "owasp-asi01", "owasp-ast03"],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -3819,8 +6092,19 @@ ALL_RULES: list[Rule] = [
     RULE_PACKAGE_REGISTRY,
     RULE_BRAND_NAME_IMPERSONATION,
     RULE_COMPILED_PYTHON,
+    RULE_TLS_VERIFICATION_OFF,
+    RULE_GIT_PROGRAM_SETTING,
+    RULE_LIBRARY_PRELOAD,
+    RULE_CREDENTIAL_STORE_ACCESS,
+    RULE_TERMINAL_ESCAPE,
+    RULE_UNPINNED_PACKAGE_RUNNER,
+    RULE_SHELL_STARTUP_WRITE,
+    RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_UNSAFE_AUTH,
+    RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
     RULE_SUSPICIOUS_TOOL_NAME,
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,
     RULE_EXCESSIVE_TOOL_COUNT,
+    RULE_SAMPLING_OR_ELICITATION,
 ]

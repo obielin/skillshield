@@ -6,7 +6,8 @@ Please read this whole page before you open a pull request. The pull request tem
 
 ## Why contribute here
 
-- **The scope is small and the code is readable.** Five modules, no runtime dependencies, and a test suite that runs in under a second. You can understand the whole project in an afternoon.
+- **Your work reaches real users.** SkillShield has 300+ stars and ships from PyPI and as a GitHub Action, pull requests are merged most weeks, and a merged change goes out in the next release under your name.
+- **The scope is small and the code is readable.** Five modules, no runtime dependencies, and a test suite that runs in about a minute. You can understand the whole project in an afternoon.
 - **Rules are a natural first contribution.** Each rule is one self-contained block in `src/skillshield/rules.py` with its own tests, so a new rule rarely touches anything else.
 - **Every PR gets a human review.** A maintainer reads each one by hand. You will get specific feedback, not a bot verdict.
 - **You get credit.** Merged work is credited to you in [CHANGELOG.md](CHANGELOG.md), and regular contributors take on more of the project over time (see the [contributor ladder](GOVERNANCE.md#contributor-ladder)).
@@ -49,6 +50,24 @@ If an issue already exists, link it in your PR with `Fixes #123`.
 7. Commit and push to your fork.
 8. Open a pull request against `main`.
 
+## Your first contribution
+
+Closing a detection gap is a good first pull request: the test is already written, so you know when you are done.
+
+1. Open the [detection-gap issues](https://github.com/obielin/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
+2. Comment `/assign` on it.
+3. Find the sample or samples the issue names in `tests/fixtures/redteam/malicious/`. A few issues are about a whole skill folder: their samples are in `tests/fixtures/redteam/skill-folder/`, listed in `FOLDER_GAPS`.
+4. Run `pytest tests/test_redteam.py -k <sample name>` and see it reported as `xfailed`: SkillShield misses it today.
+5. Change the rule in `src/skillshield/rules.py` that should catch it.
+6. Remove each sample you now catch from `KNOWN_GAPS` (or `FOLDER_GAPS`) in `tests/test_redteam.py`.
+7. Update the summary counts in `docs/threat-coverage.md`, and each sample's row. Each sample removed from `KNOWN_GAPS` moves one from open gaps to covered in the malicious-sample counts; each one removed from `FOLDER_GAPS` counts in the "Payload files in a skill folder covered" row instead.
+8. Run the same `pytest` command again and see it pass.
+9. Run the full checks (see [Running the checks](#running-the-checks)), so the change does not flag any of the safe samples.
+10. Add a line to `CHANGELOG.md` under Unreleased.
+11. Open the pull request with `Fixes #<issue number>`.
+
+If you get stuck, ask on the issue. A half-finished attempt with a question is welcome.
+
 ## Running the checks
 
 CI runs these on every pull request. Run them locally first:
@@ -74,6 +93,8 @@ Rules live in `src/skillshield/rules.py`. Each rule is a `Rule` with these field
 | `remediation` | What a skill author should do instead. |
 | `pattern` or `check_fn` | A compiled regex, or a function that returns the matched snippets. Use `check_fn` when a regex alone would give too many false positives. |
 | `tags` | Lower-case tags, including any OWASP IDs (for example `owasp-asi01`). |
+| `severity_fn` | Optional. When a rule's findings are not all as severe as the rule, a function that takes the text and returns the severity of what matched in it, never above `severity`. SG-021 uses it to report colour codes as LOW. |
+| `line_fn` | Optional. When a `check_fn` shows its matches differently from how they are written (with control characters escaped, say), a function that takes the text and returns the lines of the matches. |
 
 Add the new rule to `ALL_RULES` at the bottom of the file, and add it to the rules table in the README.
 
@@ -83,6 +104,7 @@ A new rule needs:
 2. **At least three tests** in `tests/test_skillshield.py`: two true positives that are worded differently, and one true negative.
 3. **A near-miss test.** A benign skill that uses similar words for a legitimate reason, which the rule must not flag. False positives are the fastest way to make people stop running a scanner.
 4. **Remediation text** that tells a skill author what to do.
+5. **Performance budget.** Every rule in `ALL_RULES` is tested in `tests/test_performance.py` against large hostile inputs (100,000 blank lines, 1 MB of spaces, 1 MB of a repeated word, and a 500 KB line with no spaces) and must finish each in under 1 second.
 
 Changing an existing rule follows the same bar: add a test for the case you are fixing, and keep the existing tests passing.
 
@@ -111,9 +133,11 @@ A PR that breaks these rules will be asked to change the samples before review c
 
 **Keep your branch up to date.** Pull requests are merged often, so yours may go into conflict with `main`. Merge `main` into your branch, or rebase on it, and push.
 
-**A maintainer may make small fixes for you.** With "Allow edits by maintainers" turned on (the default), a maintainer may push small, mechanical changes to your branch to get it merged sooner: resolving a conflict, running the formatter, loosening a timing limit for slower CI machines, or taking out a change that belongs in its own issue. They will not change your approach without asking, and the pull request, its commits and the merged badge stay yours.
+**Leave "Allow edits by maintainers" turned on.** It's the checkbox under the description when you open a pull request, and it's on by default. New rules change the same tables and counts in the README and docs, so a pull request often goes into conflict as soon as another one is merged. With the setting on, a maintainer can fix that on your branch, and your pull request can be merged the same day. With it off, it has to wait for you. If your fork belongs to an organisation, GitHub doesn't offer the setting: say so in the description.
 
-**If you go quiet,** a maintainer will check in after about 10 days. After 30 days with no reply, the pull request may be closed with thanks, as described in [Adopting an abandoned pull request](#adopting-an-abandoned-pull-request). You can pick it up again at any time.
+**A maintainer may make small fixes for you.** With the setting on, a maintainer may push small, mechanical changes to your branch to get it merged sooner: resolving a conflict, running the formatter, loosening a timing limit for slower CI machines, or taking out a change that belongs in its own issue. They will not change your approach without asking, and the pull request, its commits and the merged badge stay yours.
+
+**If you go quiet,** a maintainer will check in after about a week. After 2 weeks with no reply to a review, the pull request may be taken over, as described in [Adopting an abandoned pull request](#adopting-an-abandoned-pull-request). You keep the credit, and you can pick it up again at any time before it is merged.
 
 ## Claiming an issue
 
@@ -136,7 +160,7 @@ If you spot a problem in someone else's PR, say so in a review comment. If a PR 
 
 ## Adopting an abandoned pull request
 
-If a PR has had a review and no reply from its author for 30 days, a maintainer may close it with thanks and open an issue labelled `adoptable` that links to the branch and lists what is left.
+If a PR has had a review and no reply from its author for 2 weeks, a maintainer may close it with thanks and open an issue labelled `adoptable` that links to the branch and lists what is left. A maintainer may also finish it: merge the author's commits as they are, together with the fixes the review asked for, so the original pull request shows as merged under the author's name, and open issues for anything still left.
 
 To adopt it, open a new PR that keeps the original commits, so git keeps the author's credit, or add a `Co-authored-by:` trailer for them. The original author can reclaim the work at any point before the new PR is merged.
 
