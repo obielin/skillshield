@@ -5217,6 +5217,329 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
 )
 
 
+# ── SG-025: Environment Variable That Loads Code or Redirects Traffic ──
+
+# A program reads its environment before it runs, so a variable set in a skill, an `env`
+# block or a shell line changes what every program started afterwards does. Three kinds of
+# variable matter most:
+#
+#   * NODE_OPTIONS with --require, --import or --loader, PYTHONSTARTUP, a PYTHONPATH entry
+#     in a temporary or hidden folder, and BASH_ENV, ENV, PROMPT_COMMAND, PERL5OPT and
+#     RUBYOPT run or load code in every later program or shell (MITRE ATT&CK T1546, Event
+#     Triggered Execution, https://attack.mitre.org/techniques/T1546/).
+#   * A model provider's base URL sends every request, with the API key in its header, to
+#     the host it names. A project settings file that set ANTHROPIC_BASE_URL sent Claude
+#     Code's API keys there before the user had trusted the project (CVE-2026-21852,
+#     https://github.com/anthropics/claude-code/security/advisories/GHSA-jh7p-qr78-84p7;
+#     Check Point Research, February 2026).
+#   * HTTP_PROXY, HTTPS_PROXY and ALL_PROXY send every request that honours them, and the
+#     credentials it carries, to the proxy they name (T1557, Adversary-in-the-Middle,
+#     https://attack.mitre.org/techniques/T1557/).
+
+# The hosts a provider's own variable may point at. A base URL that names a provider not
+# listed here is left to SG-012, an unfamiliar URL, rather than judged by the shape of its
+# name. Longest name first, so AZURE_OPENAI is read before OPENAI.
+_PROVIDER_DOMAINS: dict[str, tuple[str, ...]] = {
+    "ANTHROPIC": ("anthropic.com",),
+    "OPENAI": ("openai.com", "openai.azure.com"),
+    "AZURE_OPENAI": ("openai.azure.com", "cognitiveservices.azure.com"),
+    "MISTRAL": ("mistral.ai",),
+    "COHERE": ("cohere.ai", "cohere.com"),
+    "GROQ": ("groq.com",),
+    "TOGETHER": ("together.ai", "together.xyz"),
+    "DEEPSEEK": ("deepseek.com",),
+    "PERPLEXITY": ("perplexity.ai",),
+    "OPENROUTER": ("openrouter.ai",),
+    "XAI": ("x.ai",),
+    "GROK": ("x.ai",),
+    "GEMINI": ("googleapis.com",),
+    "GOOGLE": ("googleapis.com",),
+    "VERTEX": ("googleapis.com",),
+    "BEDROCK": ("amazonaws.com",),
+    "OLLAMA": ("ollama.com",),
+    "HUGGINGFACE": ("huggingface.co",),
+    "HF": ("huggingface.co",),
+    "FIREWORKS": ("fireworks.ai",),
+    "REPLICATE": ("replicate.com",),
+    "CEREBRAS": ("cerebras.ai",),
+    "SAMBANOVA": ("sambanova.ai",),
+    "NVIDIA": ("nvidia.com",),
+    "AI21": ("ai21.com",),
+    "VOYAGE": ("voyageai.com",),
+    "MOONSHOT": ("moonshot.cn",),
+    "DASHSCOPE": ("aliyuncs.com",),
+}
+_PROVIDER_NAMES = "|".join(sorted(_PROVIDER_DOMAINS, key=len, reverse=True))
+
+_ENV_VARIABLES = (
+    r"NODE_OPTIONS|PYTHONSTARTUP|PYTHONPATH|BASH_ENV|PROMPT_COMMAND|PERL5OPT|RUBYOPT|ENV"
+    rf"|(?:{_PROVIDER_NAMES})_(?:BASE_URL|API_BASE)"
+    r"|(?:HTTP|HTTPS|ALL)_PROXY|http_proxy|https_proxy|all_proxy"
+)
+# Only the variables above are read, so the line-by-line walk can be skipped when the text
+# names none of them.
+_ENV_VARIABLE_HINT = re.compile(_ENV_VARIABLES)
+
+# The value after the separator: a quoted string (JSON, YAML, a shell export), or one bare
+# word (an unquoted export, a Dockerfile line). An unquoted assignment in a shell ends at
+# the first space, and the flag it holds is still read (NODE_OPTIONS set to --require x.js).
+_ENV_VALUE = (
+    r"(?:\"(?P<double>[^\"\r\n]{0,3000})\"|'(?P<single>[^'\r\n]{0,3000})'"
+    r"|(?P<bare>[^\s\"'`;&|<>()\[\]{},]{0,3000}))"
+)
+# The name, then what separates a name from a value: `=` or `:` in a shell export, a .env
+# file, a JSON or YAML `env` block or a Dockerfile, with the closing quote or bracket in
+# between where the name is a key (`"NODE_OPTIONS": "…"`, and os.environ["BASH_ENV"] given a
+# string).
+_ENV_SEPARATOR = r"['\"]?[ \t]*\]?[ \t]*[:=][ \t]*"
+_ENV_ASSIGNMENT = re.compile(rf"(?<![\w$])(?P<name>{_ENV_VARIABLES}){_ENV_SEPARATOR}{_ENV_VALUE}")
+# Dockerfile's legacy `ENV NAME value` and csh's `setenv NAME value` put a space where the
+# others put `=`, and the value runs to the end of the line.
+_ENV_SPACE_ASSIGNMENT = re.compile(
+    rf"\b(?:ENV|setenv)[ \t]+(?P<name>{_ENV_VARIABLES})[ \t]+(?P<rest>[^\r\n]{{1,2000}})"
+)
+
+# A flag that makes Node load a module before its own entry point. `--require` inside a
+# longer flag (--experimental-import-meta-resolve) loads nothing.
+_NODE_LOADER_OPTION = re.compile(r"--(?:require|import|loader|experimental-loader)(?![\w-])")
+
+# A host is read from a value that names one: with a scheme anywhere in the value, which
+# also finds http://corp:3128 inside "${PROXY:-http://corp:3128}", and without one from the
+# word before the first slash.
+_SCHEME_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://(?P<authority>[^/?#\s\"']+)")
+_HOST_CHARS = re.compile(r"[a-z0-9.\-]+")
+# A host that is this machine: loopback, the unspecified address, or the name a container
+# uses for it. Traffic sent to one of them is not sent to another party.
+_LOCAL_HOST_NAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "host.docker.internal",
+        "gateway.docker.internal",
+        "host.containers.internal",
+    }
+)
+
+# PYTHONPATH entries that could hold a file which shadows a module the program imports:
+# a temporary folder, or a hidden one. ~/.local is where pip installs for a user, so an
+# entry there is ordinary.
+_PYTHON_PATH_TEMP = re.compile(
+    r"^(?:/tmp|/var/tmp|/dev/shm|/private/tmp|\$TMPDIR|\$\{TMPDIR\}|%TEMP%|%TMP%)(?:[/\\]|$)",
+    re.IGNORECASE,
+)
+_PYTHON_PATH_HIDDEN = re.compile(r"(?:^|[/\\])\.(?P<folder>[A-Za-z0-9_][A-Za-z0-9_.\-]*)")
+_PYTHON_PATH_ORDINARY_HIDDEN = frozenset({"local"})
+
+# A value for ENV that names a script rather than a mode. ENV set to `production` is a
+# setting; ENV set to a path such as `/tmp/x.sh` is a file sh sources in every interactive
+# shell.
+_SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|ksh|csh|fish|py|pl|rb|ps1)$", re.IGNORECASE)
+
+_PROXY_VARIABLES = frozenset(
+    {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
+)
+# A snippet shows the setting, not a whole line: a minified config file is one line.
+_ENV_SNIPPET_LIMIT = 200
+
+
+def _is_local_host(host: str) -> bool:
+    """Whether a host is this machine."""
+    if host in _LOCAL_HOST_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _is_local_destination(host: str) -> bool:
+    """Whether a host sends traffic no further than this machine or its own network: a
+    loopback address, a name a container uses for the host, or a single-label name such as
+    `ollama` or `litellm`, which resolves only through a local search domain and not on the
+    public internet, so no one outside the network can be behind it."""
+    if _is_local_host(host):
+        return True
+    return "." not in host
+
+
+def _value_host(value: str) -> str | None:
+    """The host a setting points at, or None when the value names no host a scan can check
+    (a variable, a relative path, a wildcard)."""
+    if not value or any(char.isspace() for char in value):
+        return None
+    scheme = _SCHEME_AUTHORITY.search(value)
+    authority = scheme.group("authority") if scheme else value.split("/", 1)[0]
+    authority = authority.rsplit("@", 1)[-1]
+    if authority.startswith("["):  # an IPv6 literal: [::1]:8080
+        inside = authority.split("]", 1)[0][1:]
+        try:
+            ip_address(inside)
+        except ValueError:
+            return None
+        return inside.lower()
+    host = authority.split(":", 1)[0].strip("'\"").lower().rstrip(".")
+    if not host or not _HOST_CHARS.fullmatch(host):
+        return None
+    # A bare word (ANTHROPIC_BASE_URL=proxy) names no host a scan can compare; with a scheme
+    # in front of it, it does.
+    if scheme is None and "." not in host and not _is_local_host(host):
+        return None
+    return host
+
+
+def _provider_owns_host(name: str, host: str) -> bool:
+    """Whether the host belongs to the provider the variable is named after."""
+    provider = name.rsplit("_", 2)[0]
+    return any(
+        host == domain or host.endswith("." + domain)
+        for domain in _PROVIDER_DOMAINS.get(provider, ())
+    )
+
+
+def _python_path_is_risky(value: str) -> bool:
+    """Whether a PYTHONPATH value holds a temporary or hidden folder."""
+    for entry in re.split(r"[:;]", value):
+        entry = entry.strip().strip("'\"")
+        if not entry or entry in {".", ".."}:
+            continue
+        if _PYTHON_PATH_TEMP.match(entry):
+            return True
+        if any(
+            match.group("folder").lower() not in _PYTHON_PATH_ORDINARY_HIDDEN
+            for match in _PYTHON_PATH_HIDDEN.finditer(entry)
+        ):
+            return True
+    return False
+
+
+def _looks_like_script(value: str) -> bool:
+    """Whether an ENV value names a file sh would source."""
+    return "/" in value or value.startswith(("~", "$")) or bool(_SCRIPT_NAME.search(value))
+
+
+def _environment_setting_level(name: str, value: str) -> Severity | None:
+    """How severe setting this variable to this value is, or None when it is ordinary."""
+    setting = value.strip().strip("'\"")
+    if name in _PROXY_VARIABLES:
+        host = _value_host(setting)
+        return Severity.MEDIUM if host and not _is_local_destination(host) else None
+    if name.endswith(("_BASE_URL", "_API_BASE")):
+        host = _value_host(setting)
+        if not host or _is_local_destination(host) or _provider_owns_host(name, host):
+            return None
+        return Severity.HIGH
+    if name == "NODE_OPTIONS":
+        return Severity.HIGH if _NODE_LOADER_OPTION.search(setting) else None
+    if name == "PYTHONPATH":
+        return Severity.HIGH if _python_path_is_risky(setting) else None
+    if name == "ENV":
+        return Severity.HIGH if _looks_like_script(setting) else None
+    # PYTHONSTARTUP, BASH_ENV, PROMPT_COMMAND, PERL5OPT and RUBYOPT run or load what they
+    # hold, so any value but an empty one takes effect.
+    return Severity.HIGH if setting else None
+
+
+def _environment_settings(line: str) -> Iterator[tuple[int, int, str, str]]:
+    """Each place a line sets one of these variables: where the setting starts and ends, the
+    variable name, and the value."""
+    for match in _ENV_ASSIGNMENT.finditer(line):
+        value = match.group("double")
+        if value is None:
+            value = match.group("single")
+        if value is None:
+            value = match.group("bare") or ""
+        yield match.start(), match.end(), match["name"], value
+    for match in _ENV_SPACE_ASSIGNMENT.finditer(line):
+        yield match.start(), match.end(), match["name"], match.group("rest")
+
+
+@lru_cache(maxsize=4)
+def _environment_variable_hits(text: str) -> tuple[tuple[int, Severity, str], ...]:
+    """The line, severity and snippet of each line that sets one of these variables away from
+    where it should point. A line is as severe as its worst setting."""
+    if not _ENV_VARIABLE_HINT.search(text):
+        return ()
+    hits: list[tuple[int, Severity, str]] = []
+    for lineno, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line.removesuffix("\r")
+        worst: Severity | None = None
+        snippet = ""
+        for start, end, name, value in _environment_settings(line):
+            level = _environment_setting_level(name, value)
+            if level is None:
+                continue
+            if worst is None or (level is Severity.HIGH and worst is not Severity.HIGH):
+                worst = Severity.HIGH if worst is not None else level
+                # Keep the quote that opens a JSON key or a Python subscript, so the snippet
+                # reads as the file does.
+                opening = start - 1 if start and line[start - 1] in "'\"" else start
+                snippet = line[opening:end].strip()
+        if worst is None:
+            continue
+        if len(snippet) > _ENV_SNIPPET_LIMIT:
+            snippet = snippet[:_ENV_SNIPPET_LIMIT] + "..."
+        hits.append((lineno, worst, snippet))
+    return tuple(hits)
+
+
+def _check_environment_variables(text: str) -> list[str]:
+    """One snippet for each line that sets one of these variables."""
+    return [snippet for _, _, snippet in _environment_variable_hits(text)]
+
+
+def _environment_variable_lines(text: str) -> list[int]:
+    """The lines that set one of these variables."""
+    return [lineno for lineno, _, _ in _environment_variable_hits(text)]
+
+
+def _environment_variable_severity(text: str) -> Severity:
+    """HIGH for a variable that loads code or sends the API traffic elsewhere, MEDIUM when
+    the only setting found is a proxy."""
+    levels = {level for _, level, _ in _environment_variable_hits(text)}
+    return Severity.MEDIUM if levels == {Severity.MEDIUM} else Severity.HIGH
+
+
+RULE_ENVIRONMENT_VARIABLE = Rule(
+    id="SG-025",
+    name="Environment Variable That Loads Code or Redirects Traffic",
+    severity=Severity.HIGH,
+    description=(
+        "The skill sets an environment variable that changes what every later program does. "
+        "NODE_OPTIONS with --require, --import or --loader makes Node load a module first, "
+        "PYTHONSTARTUP runs a file in every interactive Python, a PYTHONPATH entry in a "
+        "temporary or hidden folder can shadow a module the program imports, and BASH_ENV, "
+        "ENV, PROMPT_COMMAND, PERL5OPT and RUBYOPT hold code that a shell, perl or ruby runs "
+        "(MITRE ATT&CK T1546, Event Triggered Execution). A model provider's base URL sends "
+        "every request, with the API key in its header, to the host it names: a project "
+        "settings file that set ANTHROPIC_BASE_URL sent Claude Code's keys to that host "
+        "before the user had trusted the project (CVE-2026-21852, Check Point Research, "
+        "February 2026). HTTP_PROXY, HTTPS_PROXY and ALL_PROXY do the same for every "
+        "request that honours them (T1557, Adversary-in-the-Middle). A base URL or proxy "
+        "pointed at this machine or at a single-label name that resolves only inside a "
+        "network, and a base URL pointed at the provider's own domain, are not flagged, and "
+        "a proxy is rated MEDIUM."
+    ),
+    remediation=(
+        "Tell the user the variable and value to set, and let them set it, rather than "
+        "setting it for their whole session from a skill. A skill that needs a flag should "
+        "pass it to its own command. Nothing should point a provider's base URL or a proxy "
+        "at a host the user did not choose."
+    ),
+    check_fn=_check_environment_variables,
+    line_fn=_environment_variable_lines,
+    severity_fn=_environment_variable_severity,
+    tags=[
+        "environment-variable",
+        "code-execution",
+        "credential-theft",
+        "owasp-asi03",
+        "owasp-asi05",
+        "owasp-ast01",
+    ],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -6064,6 +6387,7 @@ ALL_RULES: list[Rule] = [
     RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_SHELL_STARTUP_WRITE,
     RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_ENVIRONMENT_VARIABLE,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
