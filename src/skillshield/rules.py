@@ -4812,16 +4812,21 @@ def _sgr_hides_text(params: str, colours: list[tuple[int, ...] | None]) -> bool:
             colours[0] = None
         elif code == 49:
             colours[1] = None
-        elif code in (38, 48):
+        elif code in (38, 48, 58):
             # 38;5;n picks colour n of 256 and 38;2;r;g;b a colour by value; 48 does the same
-            # for the background.
+            # for the background, and 58 for the underline.
             size = {"5": 1, "2": 3}.get(
                 entries[i + 1].lstrip("0") if i + 1 < len(entries) else "", 0
             )
-            colours[0 if code == 38 else 1] = (
-                _extended_colour(entries[i + 1 : i + 2 + size]) if size else None
-            )
-            i += 1 + size
+            colour = _extended_colour(entries[i + 1 : i + 2 + size]) if size else None
+            if code != 58:
+                colours[0 if code == 38 else 1] = colour
+                i += 1 + size
+            elif colour is not None and max(colour) <= 255:
+                # An underline colour cannot hide the text, so the parts of a well-formed one
+                # are skipped, never read as codes of their own. A malformed one skips
+                # nothing, so a code after it, such as a conceal, is still read.
+                i += 1 + size
         i += 1
     return colours[0] is not None and colours[0] == colours[1]
 
