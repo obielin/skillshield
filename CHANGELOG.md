@@ -30,6 +30,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- SG-009 flags DNS lookup commands (`ping`, `nslookup`, `dig`, `host`, `drill`, `resolvectl query`) whose target hostname carries a command substitution, variable, or instruction to embed a key, secret, token, or password (#238).
+
 - SG-001 flags fake authority tags paired with override instructions, developer/debug/god-mode framing and claims that security warnings or checks are tests or should be ignored, including an instruction on the line right after the tag, while leaving ordinary tags and headings alone (#49, by @emreocell).
 - A directory scan reports a folder it cannot open as unscanned, with its error, in text, JSON and SARIF output and in the Action's summary, and exits 2, as it does for an unreadable file. Before, the folder and everything in it were skipped without a word (#222, by @jwalith4418-Mj).
 
