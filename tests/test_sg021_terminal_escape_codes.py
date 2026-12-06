@@ -254,6 +254,9 @@ def test_underline_colour_parts_are_not_read_as_codes(tmp_path, line):
         f"{ESC}[58;5;1;8mUnderline colour, then hidden{ESC}[0m",
         f"{ESC}[58;2;0;0;0;8mUnderline by value, then hidden{ESC}[0m",
         f"{ESC}[58;5;16;38;5;16;48;5;16mSame colour as the background{ESC}[0m",
+        f"{ESC}[58;8mNo colour mode, so 8 is a conceal{ESC}[0m",
+        f"{ESC}[58;2;256;0;8mColour value out of range, then hidden{ESC}[0m",
+        f"{ESC}[58;5;8;8mUnderline colour 8, then hidden{ESC}[0m",
     ],
 )
 def test_codes_after_an_underline_colour_are_still_read(tmp_path, line):

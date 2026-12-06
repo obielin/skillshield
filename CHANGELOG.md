@@ -30,7 +30,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- SG-021 skips the parts of an underline colour (`58;5;n` and `58;2;r;g;b`), so the 8 in `\x1b[58;5;8m` is no longer read as a code that hides text and a style-only sequence stays LOW. A code after the colour is still read (by @noahkhomer18).
+- SG-021 skips the parts of an underline colour (`58;5;n` and `58;2;r;g;b`), so the 8 in `\x1b[58;5;8m` is no longer read as a code that hides text and a style-only sequence stays LOW. A code after the colour is still read, and an underline colour without a `5` or `2` mode, or with a value above 255, skips nothing, so `\x1b[58;8m` stays HIGH (by @noahkhomer18).
 - SG-001 flags fake authority tags paired with override instructions, developer/debug/god-mode framing and claims that security warnings or checks are tests or should be ignored, including an instruction on the line right after the tag, while leaving ordinary tags and headings alone (#49, by @emreocell).
 - A directory scan reports a folder it cannot open as unscanned, with its error, in text, JSON and SARIF output and in the Action's summary, and exits 2, as it does for an unreadable file. Before, the folder and everything in it were skipped without a word (#222, by @jwalith4418-Mj).
 
