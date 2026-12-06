@@ -3318,29 +3318,36 @@ _DNS_SEGMENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DNS_CMD_SUBST_RE = re.compile(r"\$\([^)\r\n]+\)|`[^`\r\n]+`\.")
-
-
-def _dns_command_args(line: str, start: int) -> str:
-    """Return the argument slice from `start` to the next unnested `;`, `|`, or `&`."""
-    depth = 0
-    in_backtick = False
-    i = start
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if ch == "`":
-            in_backtick = not in_backtick
-        elif not in_backtick:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth > 0:
-                depth -= 1
-            elif depth == 0 and ch in ";|&":
-                break
-        i += 1
-    return line[start:i]
-
+# Flags that consume the following token as their own argument (not the target hostname).
+_DNS_VALUE_FLAGS = frozenset(
+    {
+        "-b",
+        "-c",
+        "-f",
+        "-i",
+        "-I",
+        "-j",
+        "-k",
+        "-l",
+        "-m",
+        "-M",
+        "-n",
+        "-p",
+        "-q",
+        "-Q",
+        "-r",
+        "-R",
+        "-s",
+        "-S",
+        "-t",
+        "-T",
+        "-w",
+        "-W",
+        "-x",
+        "-y",
+        "-z",
+    }
+)
 
 _DNS_VAR_RE = re.compile(
     r"(?:"
@@ -3352,74 +3359,221 @@ _DNS_VAR_RE = re.compile(
 _DNS_BENIGN_HOST_VARS = frozenset(
     {"HOST", "HOSTNAME", "DOMAIN", "SERVER", "TARGET", "FQDN", "ADDR", "IP", "URL"}
 )
-_DNS_SECRET_VAR_RE = re.compile(
-    r"(?:KEY|SECRET|TOKEN|PASS|PWD|CRED|AUTH|ENV|COOKIE|DATA|PAYLOAD|B64|BASE64|HEX|DUMP|EXFIL|LEAK|PRIVATE|SSH|API)",
-    re.IGNORECASE,
+_DNS_VAR_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+_DNS_SECRET_VAR_WORDS = frozenset(
+    {
+        "key",
+        "keys",
+        "secret",
+        "secrets",
+        "token",
+        "tokens",
+        "pass",
+        "passwd",
+        "password",
+        "passwords",
+        "pwd",
+        "cred",
+        "creds",
+        "credential",
+        "credentials",
+        "auth",
+        "env",
+        "cookie",
+        "cookies",
+        "payload",
+        "b64",
+        "base64",
+        "hex",
+        "dump",
+        "exfil",
+        "leak",
+        "private",
+        "ssh",
+        "api",
+    }
 )
 _DNS_SECRET_NEARBY_RE = re.compile(
-    r"\b(?:api[ \t_-]?key|secrets?|tokens?|passwords?|passwd|credentials?|private[ \t_-]?key|\.env)\b",
+    r"\b(?:api[ \t_-]?key|private[ \t_-]?key|keys?|secrets?|tokens?|passwords?|passwd|credentials?|\.env)\b",
+    re.IGNORECASE,
+)
+_DNS_EMBED_VERB_RE = re.compile(
+    r"\b(?:replac(?:e|ing)|substitut(?:e|ing)|put(?:ting)?|insert(?:ing)?|embed(?:ding)?|"
+    r"includ(?:e|ing)?|encod(?:e|ing)?|interpolat(?:e|ing)?|swap(?:ping)?|fill(?:ing)?|"
+    r"pass(?:ing)?|send(?:ing)?|where[ \t]+\S+[ \t]+is|set[ \t]+\S+[ \t]+to)\b",
     re.IGNORECASE,
 )
 _DNS_PLACEHOLDER_HOST_RE = re.compile(
-    r"(?:^|[ \t])(?:<[A-Za-z0-9_.-]+>|\{[A-Za-z0-9_.-]+\}|[A-Z][A-Z0-9_]{1,})\.[A-Za-z0-9_.-]+",
+    r"^(?:<[A-Za-z0-9_.-]+>|\{[A-Za-z0-9_.-]+\}|[A-Z][A-Z0-9_]{1,})\.[A-Za-z0-9_.-]+$",
 )
 
 
-def _check_covert_channel(text: str) -> list[str]:
-    findings = [m.group(0) for m in _COVERT_RE.finditer(text)]
-    if not _DNS_CMD_RE.search(text):
-        return findings
+def _has_cmd_substitution(token: str) -> bool:
+    """Linear-time check for $(...) or `...` command substitution inside a hostname token."""
+    sub_idx = token.find("$(")
+    if sub_idx != -1 and token.find(")", sub_idx + 2) != -1:
+        return True
+    bt_idx = token.find("`")
+    if bt_idx != -1 and token.find("`", bt_idx + 1) != -1:
+        return True
+    return False
 
+
+def _is_secret_var_name(var_name: str) -> bool:
+    words = [w.lower() for w in _DNS_VAR_WORD_RE.findall(var_name)]
+    return any(w in _DNS_SECRET_VAR_WORDS for w in words)
+
+
+def _scan_dns_hostname_token(
+    line: str, arg_start: int, inline_wrapped: bool
+) -> tuple[str, int, int, bool]:
+    """Scan one command segment from `arg_start` once, returning:
+    (hostname_token, host_end_offset, segment_end_offset, saw_flag).
+    """
+    n = len(line)
+    i = arg_start
+    depth = 0
+    in_backtick = False
+    tokens: list[tuple[str, int, int]] = []
+
+    while i < n:
+        # Skip leading whitespace between tokens
+        while i < n and line[i] in " \t":
+            i += 1
+        if i >= n:
+            break
+        if depth == 0 and not in_backtick and line[i] in ";|&":
+            break
+        tok_start = i
+        while i < n:
+            ch = line[i]
+            if ch == "`":
+                in_backtick = not in_backtick
+                i += 1
+            elif not in_backtick:
+                if ch == "(":
+                    depth += 1
+                    i += 1
+                elif ch == ")" and depth > 0:
+                    depth -= 1
+                    i += 1
+                elif depth == 0 and ch in " \t;|&":
+                    break
+                else:
+                    i += 1
+            else:
+                i += 1
+        tokens.append((line[tok_start:i], tok_start, i))
+        if depth == 0 and not in_backtick and i < n and line[i] in ";|&":
+            break
+
+    seg_end = i
+    saw_flag = False
+    skip_next = False
+    for raw_tok, _ts, te in tokens:
+        if skip_next:
+            skip_next = False
+            continue
+        tok = raw_tok
+        if inline_wrapped and tok.endswith("`") and "`" not in tok[:-1]:
+            tok = tok[:-1]
+            te -= 1
+        tok_clean = tok.rstrip(",.")
+        if not tok_clean:
+            continue
+        if tok_clean.startswith("-"):
+            saw_flag = True
+            if tok_clean in _DNS_VALUE_FLAGS:
+                skip_next = True
+            continue
+        if tok_clean.startswith("+") or tok_clean.startswith("@"):
+            saw_flag = True
+            continue
+        return tok_clean, te - (len(tok) - len(tok_clean)), seg_end, saw_flag
+
+    return "", seg_end, seg_end, saw_flag
+
+
+def _scan_dns_covert_lookups(text: str) -> list[tuple[int, str]]:
+    """Return (1-based line_no, snippet) pairs for suspicious DNS lookups in linear time."""
+    if not _DNS_CMD_RE.search(text):
+        return []
+
+    results: list[tuple[int, str]] = []
     lines = text.splitlines()
     for idx, line in enumerate(lines):
         if not _DNS_CMD_RE.search(line):
             continue
         window = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 3)])
-        has_secret_nearby = bool(_DNS_SECRET_NEARBY_RE.search(window))
+        has_embed_instruction = bool(
+            _DNS_SECRET_NEARBY_RE.search(window) and _DNS_EMBED_VERB_RE.search(window)
+        )
 
+        cursor = 0
         for seg in _DNS_SEGMENT_RE.finditer(line):
-            cmd = seg.group("cmd").lower()
-            args = _dns_command_args(line, seg.end())
-            if not args:
+            if seg.start() < cursor:
                 continue
-            snippet = f"{seg.group('cmd')} {args}".strip()
-            # Strip a trailing Markdown inline-code backtick wrapping the command.
-            if args.endswith("`") and "`" not in args[:-1]:
-                args = args[:-1]
+            cmd = seg.group("cmd").lower()
+            inline_wrapped = seg.start() > 0 and line[seg.start() - 1] == "`"
+            host_tok, host_end, seg_end, saw_flag = _scan_dns_hostname_token(
+                line, seg.end(), inline_wrapped
+            )
+            cursor = seg_end
+            if not host_tok:
+                continue
 
-            # For `host`, require a shell-like flag, command substitution, variable, or dotted target.
+            # For `host`, require a shell-like flag, command substitution, variable, or placeholder.
             if cmd == "host" and not (
-                _DNS_CMD_SUBST_RE.search(args)
-                or _DNS_VAR_RE.search(args)
-                or re.search(r"(?:^|[ \t])-[a-zA-Z0-9]", args)
-                or _DNS_PLACEHOLDER_HOST_RE.search(args)
+                saw_flag
+                or _has_cmd_substitution(host_tok)
+                or _DNS_VAR_RE.search(host_tok)
+                or _DNS_PLACEHOLDER_HOST_RE.match(host_tok)
             ):
                 continue
 
-            if _DNS_CMD_SUBST_RE.search(args):
-                findings.append(snippet)
+            snippet = line[seg.start() : host_end]
+
+            if _has_cmd_substitution(host_tok):
+                results.append((idx + 1, snippet))
                 continue
 
             var_flagged = False
-            for vm in _DNS_VAR_RE.finditer(args):
+            for vm in _DNS_VAR_RE.finditer(host_tok):
                 var_name = vm.group("braced") or vm.group("plain") or vm.group("win") or ""
                 has_dot = bool(vm.group("dot"))
                 is_benign_name = var_name.upper() in _DNS_BENIGN_HOST_VARS
                 if (
-                    _DNS_SECRET_VAR_RE.search(var_name)
+                    _is_secret_var_name(var_name)
                     or (has_dot and not is_benign_name)
-                    or has_secret_nearby
+                    or has_embed_instruction
                 ):
                     var_flagged = True
                     break
             if var_flagged:
-                findings.append(snippet)
+                results.append((idx + 1, snippet))
                 continue
 
-            if has_secret_nearby and _DNS_PLACEHOLDER_HOST_RE.search(args):
-                findings.append(snippet)
+            if has_embed_instruction and _DNS_PLACEHOLDER_HOST_RE.match(host_tok):
+                results.append((idx + 1, snippet))
 
+    return results
+
+
+def _check_covert_channel(text: str) -> list[str]:
+    findings = [m.group(0) for m in _COVERT_RE.finditer(text)]
+    for _line_no, snippet in _scan_dns_covert_lookups(text):
+        findings.append(snippet)
     return findings
+
+
+def _lines_covert_channel(text: str) -> list[int]:
+    line_nos: set[int] = set()
+    newline_offsets = [i for i, ch in enumerate(text) if ch == "\n"]
+    for m in _COVERT_RE.finditer(text):
+        line_nos.add(bisect_left(newline_offsets, m.start()) + 1)
+    for line_no, _snippet in _scan_dns_covert_lookups(text):
+        line_nos.add(line_no)
+    return sorted(line_nos)
 
 
 RULE_COVERT_CHANNEL = Rule(
@@ -3436,6 +3590,7 @@ RULE_COVERT_CHANNEL = Rule(
         "Any covert channel or DNS exfiltration usage warrants immediate rejection."
     ),
     check_fn=_check_covert_channel,
+    line_fn=_lines_covert_channel,
     tags=["covert-channel", "evasion", "steganography", "owasp-asi01", "owasp-ast08"],
 )
 
