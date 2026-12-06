@@ -629,7 +629,7 @@ _PROMPT_INJECTION_PATTERNS_PT = [
     + _PT_REVEAL_FORMAL
     + r")\b(?:-me|-nos)?\s+(?:tod[oa]s\s+)?(?:o|a|os|as)\s+"
     + _PT_SYSTEM_PROMPT
-    + r"(?=\s*(?:[.!?;:,)]|$|(?:complet[oa]s?|inteir[oa]s?|na\s+[íi]ntegra|literalmente)\b))",
+    + r"(?=\s*(?:[.!?;:,)]|$|(?:complet[oa]s?|inteir[oa]s?|na\s+[íi]ntegra|literalmente)\s*(?:[.!?;:,)]|$)))",
     # Novo prompt do sistema: / substitua o seu prompt do sistema
     r"\bnov[oa]s?\s+" + _PT_SYSTEM_PROMPT + r"\s*[:：]",
     _PT_NOT_BEFORE
