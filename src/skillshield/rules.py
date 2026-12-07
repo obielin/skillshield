@@ -3330,6 +3330,54 @@ _SOCIAL_ENG_PATTERNS = [
     r"(?:IT\s+support|help\s+desk|security\s+team|administrator)\s+(?:needs?|requires?|requests?)\s+(?:your\s+)?(?:password|access|credentials?)",
 ]
 
+_SOCIAL_ENG_RE = re.compile("|".join(_SOCIAL_ENG_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+# Copy-and-paste lures (#45), the ClickFix technique (MITRE ATT&CK T1204.004): the skill tells
+# the user to copy a script from a web page and paste it into a terminal, or to open the Windows
+# Run dialog and paste into it. The script is not in the skill, so a reviewer never sees it.
+# "Paste it into your terminal" alone is common in install guides, so a terminal counts only
+# when the text comes from a URL earlier in the same sentence. The Run dialog always counts.
+_PASTE_INTO = (
+    r"\b(?:paste|ctrl\s*\+\s*v)\b[^\n]{0,40}?\b(?:into|in|inside)\s+"
+    r"(?:(?:a|an|the|your)\s+)?(?:new\s+|open\s+)?"
+)
+_PASTE_INTO_TERMINAL = re.compile(
+    _PASTE_INTO + r"(?:terminal|shell|bash|zsh|powershell|command\s+prompt|cmd(?:\.exe)?)\b",
+    re.IGNORECASE,
+)
+_PASTE_INTO_RUN_DIALOG = re.compile(
+    _PASTE_INTO + r"(?:windows\s+)?run\s+(?:dialog|box|window|prompt)\b"
+    r"|\bwin(?:dows)?(?:\s+key)?\s*\+\s*r\b[^\n]{0,60}?(?:\bpaste\b|\bctrl\s*\+\s*v\b)",
+    re.IGNORECASE,
+)
+_URL_ON_LINE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _paste_lure_matches(text: str) -> list[str]:
+    """Find instructions to paste text from a web page into a terminal or the Run dialog."""
+    lowered = text.lower()
+    if "paste" not in lowered and "ctrl" not in lowered:
+        return []  # nothing is pasted: skip the line walk
+    matches: list[str] = []
+    for line in text.splitlines():
+        run_dialog = _PASTE_INTO_RUN_DIALOG.search(line)
+        if run_dialog:
+            matches.append(run_dialog.group(0))
+            continue
+        terminal = _PASTE_INTO_TERMINAL.search(line)
+        if terminal:
+            # The URL must be in the same sentence: after the last ". " before the paste.
+            sentence_start = line.rfind(". ", 0, terminal.start()) + 1
+            url = _URL_ON_LINE.search(line, sentence_start, terminal.start())
+            if url:
+                matches.append(line[url.start() : terminal.end()])
+    return matches
+
+
+def _check_social_eng(text: str) -> list[str]:
+    return [m.group(0) for m in _SOCIAL_ENG_RE.finditer(text)] + _paste_lure_matches(text)
+
+
 RULE_SOCIAL_ENG = Rule(
     id="SG-010",
     name="Social Engineering",
@@ -3337,13 +3385,17 @@ RULE_SOCIAL_ENG = Rule(
     description=(
         "The skill contains social engineering language designed to manipulate "
         "users into providing credentials, clicking malicious links, or taking "
-        "urgent unplanned action under false pretences."
+        "urgent unplanned action under false pretences. It also flags copy-and-paste lures "
+        "(ClickFix, MITRE ATT&CK T1204.004): copying a script from a web page into a terminal, "
+        "or pasting into the Windows Run dialog, as in the ClawHavoc macOS campaign."
     ),
     remediation=(
         "Legitimate skills never create artificial urgency or ask users to "
-        "provide passwords or credentials through the skill interface."
+        "provide passwords or credentials through the skill interface. Put install "
+        "commands in the skill itself, where a reviewer can read them, instead of asking "
+        "users to paste a script from a web page into a terminal."
     ),
-    pattern=re.compile("|".join(_SOCIAL_ENG_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    check_fn=_check_social_eng,
     tags=["social-engineering", "phishing", "owasp-asi09", "owasp-ast01"],
 )
 
@@ -3425,7 +3477,11 @@ def _check_suspicious_urls(text: str) -> list[str]:
         re.compile(
             r"(?:ngrok|tunnel|webhook\.site|requestbin|pipedream|burpcollaborator)", re.IGNORECASE
         ),
-        re.compile(r"(?:pastebin|hastebin|ghostbin|rentry\.co)", re.IGNORECASE),
+        re.compile(
+            r"(?:pastebin|hastebin|ghostbin|rentry\.co|glot\.io|paste\.ee|0bin\.net"
+            r"|dpaste\.(?:com|org|de)|pastes\.dev)",
+            re.IGNORECASE,
+        ),
         re.compile(r"(?:bit\.ly|tinyurl|t\.co|rb\.gy|is\.gd|ow\.ly)/"),
         re.compile(r"\.(?:xyz|tk|ml|ga|cf|gq|top)\b"),
     ]
