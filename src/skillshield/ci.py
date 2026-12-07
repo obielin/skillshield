@@ -141,9 +141,7 @@ def _scan_paths(
                 onerror=record_walk_error,
             ):
                 all_files.extend(
-                    path
-                    for path in (Path(root, name) for name in filenames)
-                    if path.is_file()
+                    path for path in (Path(root, name) for name in filenames) if path.is_file()
                 )
             all_files.sort()
             keys = {f: _scan_identity(f) for f in all_files}
@@ -192,9 +190,7 @@ def _scan_paths(
             display = p / f.relative_to(key) if directory else f
             result.skill_name = _display_path(display, workspace)
             results.append(result)
-    unscanned = [
-        display for f, display in skipped if _scan_identity(f) not in scanned
-    ]
+    unscanned = [display for f, display in skipped if _scan_identity(f) not in scanned]
     unscanned.extend(walk_error_displays)
     return results, missing, list(dict.fromkeys(unscanned))
 
