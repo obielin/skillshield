@@ -136,7 +136,9 @@ def _scan_paths(
 
             all_files: list[Path] = []
             for root, _directories, filenames in os.walk(
-                key, topdown=True, onerror=record_walk_error
+                key,
+                topdown=True,
+                onerror=record_walk_error,
             ):
                 all_files.extend(
                     path
