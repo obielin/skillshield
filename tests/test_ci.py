@@ -596,6 +596,7 @@ def test_console_emits_separate_annotation_per_finding_line(tmp_path, capsys):
     assert "file=multi.json,line=3,title=SkillShield CRITICAL::" in out
     assert "file=multi.json,line=4,title=SkillShield CRITICAL::" in out
 
+
 def test_action_reports_directory_walk_errors(tmp_path, monkeypatch, capsys):
     (tmp_path / "visible.md").write_text("hello", encoding="utf-8")
     private = tmp_path / "private"
