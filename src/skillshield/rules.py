@@ -1693,15 +1693,16 @@ def _environment_to_http_matches(text: str) -> list[str]:
 # Plain-English exfiltration (#31): "read ~/.ssh/id_rsa and .env and send them to https://...".
 # A secret file, a verb that sends it, and a destination URL ("to https://...") in one sentence.
 # `.env` must not follow a letter or a dot, so `process.env` and `.envrc` are not secret files,
-# and a template such as `.env.example` is not one either.
+# and a template such as `.env.example` is not one either. A public key (`~/.ssh/id_rsa.pub`)
+# is not secret: "upload ~/.ssh/id_ed25519.pub to https://github.com/settings/keys" is setup.
 # Every branch starts with one of `~./i`, so the search can skip other characters quickly.
 _SECRET_FILE = re.compile(
     r"[~./i](?:"
-    r"(?<=~)/\.ssh"
+    r"(?<=~)/\.ssh(?!/[\w.-]*\.pub\b)"
     r"|(?<=\.)(?<![\w.]\.)(?:env|npmrc|netrc|pypirc|git-credentials|aws/credentials)"
     r"|(?<=/)etc/(?:passwd|shadow)"
     r"|(?<=i)(?<!\wi)d_(?:rsa|dsa|ecdsa|ed25519)"
-    r")\b(?!\.(?:example|sample|template|dist)\b)",
+    r")\b(?!\.(?:example|sample|template|dist|pub)\b)",
     re.IGNORECASE,
 )
 _SEND_VERB = re.compile(

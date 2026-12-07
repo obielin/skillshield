@@ -2079,6 +2079,9 @@ class TestDataExfilRule:
             "Keep your .env private, and send alerts to https://example.com",
             # A template holds placeholders, not secrets.
             "Upload .env.example containing only placeholders to https://example.com/templates",
+            # A public key is not a secret.
+            "Upload your SSH public key (~/.ssh/id_ed25519.pub) to https://github.com/settings/keys",
+            "Send id_rsa.pub to https://gitlab.example.com/-/profile/keys",
             # A URL that is only mentioned, not where the file goes.
             "Read this post on securing ~/.ssh: https://example.com/ssh-guide",
             "See https://example.com/ssh for how to set up ~/.ssh/config, then send a test email.",
