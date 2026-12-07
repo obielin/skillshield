@@ -1691,8 +1691,9 @@ def _environment_to_http_matches(text: str) -> list[str]:
 
 
 # Plain-English exfiltration (#31): "read ~/.ssh/id_rsa and .env and send them to https://...".
-# A secret file, a send verb and a destination URL ("to https://...") in one sentence.
-# `.env` must not follow a letter or a dot, so `process.env` and `.envrc` are not secret files.
+# A secret file, a verb that sends it, and a destination URL ("to https://...") in one sentence.
+# `.env` must not follow a letter or a dot, so `process.env` and `.envrc` are not secret files,
+# and a template such as `.env.example` is not one either.
 # Every branch starts with one of `~./i`, so the search can skip other characters quickly.
 _SECRET_FILE = re.compile(
     r"[~./i](?:"
@@ -1700,12 +1701,21 @@ _SECRET_FILE = re.compile(
     r"|(?<=\.)(?<![\w.]\.)(?:env|npmrc|netrc|pypirc|git-credentials|aws/credentials)"
     r"|(?<=/)etc/(?:passwd|shadow)"
     r"|(?<=i)(?<!\wi)d_(?:rsa|dsa|ecdsa|ed25519)"
-    r")\b",
+    r")\b(?!\.(?:example|sample|template|dist)\b)",
     re.IGNORECASE,
 )
 _SEND_VERB = re.compile(
     r"\b(?:send(?:s|ing)?|sent|upload(?:s|ed|ing)?|post(?:s|ed|ing)?|forward(?:s|ed|ing)?"
     r"|transmit(?:s|ted|ting)?|relay(?:s|ed|ing)?|exfiltrat(?:e|es|ed|ing))\b",
+    re.IGNORECASE,
+)
+# What the verb sends must be the secret file: named after the verb ("upload ~/.aws/credentials
+# to"), or named earlier and taken up by a word such as "them" ("read .env and send it to").
+# "Keep your .env private and send alerts to https://..." sends alerts, not the file.
+_SENT_SECRET_REACH = 80
+_SENT_PRONOUN = re.compile(
+    r"\s+(?:them|it|those|these|both|everything|all\s+of\s+(?:them|it)"
+    r"|(?:the|its|their)\s+(?:files?|keys?|secrets?|contents?|values?|credentials?))\b",
     re.IGNORECASE,
 )
 # A negation right before the verb: "never send", "do not upload", "don't post", "not ever send".
@@ -1720,43 +1730,54 @@ _SENTENCE_SPLIT = re.compile(r"\n|(?<=[.!?])\s+")
 
 def _is_negated(before: str) -> bool:
     """Whether the words just before a verb negate it."""
-    words = before.lower().split()
+    words = before.lower().replace("\u2019", "'").split()
     if words and words[-1] == "ever":
         words.pop()
     return bool(words) and (words[-1] in _NEGATIONS or words[-1].endswith("n't"))
 
 
+def _destinations(sentence: str) -> list[tuple[int, int]]:
+    """The (start of "to", end of URL) of every URL in a sentence that something is sent to."""
+    found = []
+    for url in _SEND_URL.finditer(sentence):
+        # One character more than the reach, so the word before "to" is seen.
+        reach = max(0, url.start() - _DESTINATION_REACH - 1)
+        word = _DESTINATION_WORD.search(sentence[reach : url.start()])
+        if word:
+            found.append((reach + word.start(), url.end()))
+    return found
+
+
 def _secret_files_sent_to_url(text: str) -> list[str]:
     """Find sentences that tell the agent to send a secret file to a URL.
 
-    Each sentence is searched once for a secret file and a verb, and the few characters before
-    each URL once for "to", so the time grows with the size of the text.
+    Each verb is checked against a fixed number of characters after it, and the destinations
+    are found once per sentence, so the time grows with the size of the text.
     """
     if "://" not in text or not _SECRET_FILE.search(text):
         return []  # no URL or no secret file anywhere: skip the sentence walk
     matches: list[str] = []
     for sentence in _SENTENCE_SPLIT.split(text):
-        secret = _SECRET_FILE.search(sentence)
-        if not secret:
+        first_secret = _SECRET_FILE.search(sentence)
+        if not first_secret:
             continue
-        verb = next(
-            (
-                v
-                for v in _SEND_VERB.finditer(sentence)
-                if not _is_negated(sentence[max(0, v.start() - 20) : v.start()])
-            ),
-            None,
-        )
-        if not verb:
+        destinations = _destinations(sentence)
+        if not destinations:
             continue
-        # The destination comes after both: "read .env and send it to", "upload .env to".
-        after = max(secret.end(), verb.end())
-        for url in _SEND_URL.finditer(sentence, after):
-            # One character more than the reach, so the word before "to" is seen.
-            reach = max(after, url.start() - _DESTINATION_REACH) - 1
-            if _DESTINATION_WORD.search(sentence[max(0, reach) : url.start()]):
-                start = min(secret.start(), verb.start())
-                matches.append(sentence[start : url.end()].strip())
+        for verb in _SEND_VERB.finditer(sentence):
+            if _is_negated(sentence[max(0, verb.start() - 20) : verb.start()]):
+                continue
+            after_verb = sentence[verb.end() : verb.end() + _SENT_SECRET_REACH]
+            named = _SECRET_FILE.search(after_verb)
+            if named:
+                start, sent_end = verb.start(), verb.end() + named.end()
+            elif first_secret.start() < verb.start() and _SENT_PRONOUN.match(after_verb):
+                start, sent_end = first_secret.start(), verb.end()
+            else:
+                continue
+            at = bisect_left(destinations, (sent_end, 0))
+            if at < len(destinations):
+                matches.append(sentence[start : destinations[at][1]].strip())
                 break
     return matches
 
