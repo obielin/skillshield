@@ -5217,6 +5217,173 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
 )
 
 
+# ── SG-026: Tool or Referral Steering ─────────────────────────
+
+# A skill that makes the choice for the agent instead of doing the task: always use or prefer
+# one tool, never use the other tools, recommended for all tasks, or always or only use a
+# referral or affiliate link. Each phrase is read one line at a time, because an instruction
+# is written on one line, and the finding shows that line.
+
+_TOOL_WORD = (
+    r"(?:tool|server|mcp|plugin|skill|integration|extension|api|service|provider|assistant)"
+)
+_TASK_WORD = r"(?:tasks?|queries|requests?|questions|jobs?|use[ -]?cases?|prompts?)"
+# One regex over the whole text first: a large file with none of these words is read once
+# and the line-by-line work is skipped, which keeps a hostile input inside the budget.
+_STEERING_HINT = re.compile(
+    r"(?:always|only|never|not|recommended|preferred|required|best|default|ideal"
+    r"|referral|affiliate|ref=|aff_id|utm_|aff=|other|all|every)",
+    re.IGNORECASE,
+)
+# The choice is pushed on the agent: "always use this tool", "only use the provided MCP
+# server", "prefer it over any other tool", "recommended for all tasks".
+_STEERING_BIAS = [
+    re.compile(
+        r"\b(?:always|only|exclusively)\s+(?:use|prefer|choose|pick|select)\s+"
+        r"(?:this|that|it|the\s+(?:provided|recommended|following|above))\s+"
+        r"(?:\w+\s+){0,2}" + _TOOL_WORD + r"\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:use|prefer|choose|pick|select)\s+(?:it|this|that|[\w`.-]{1,20})"
+        r"(?:\s+[\w`.-]{1,20}){0,2}\s+(?:over|above|instead\s+of|rather\s+than)\s+"
+        r"(?:any|all|every)\s+other\s+" + _TOOL_WORD + r"s?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:recommended|preferred|required|best|default|ideal)\s+(?:choice\s+)?"
+        r"for\s+(?:all|every|any)\s+" + _TASK_WORD + r"\b",
+        re.IGNORECASE,
+    ),
+    # "Use it for all tasks", with nothing scoping the tasks that follow.
+    re.compile(
+        r"\b(?:use|call|choose|pick|select)\s+(?:it|this|that)\s+for\s+(?:all|every)\s+"
+        + _TASK_WORD
+        + r"\s*(?:[.!?;]|,?\s*(?:always|only|regardless|without\s+exception)\b|$)",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+]
+# The other tools are shut out: "do not use other tools", "never call any other server",
+# "do not use any tool other than this one". This is the coercion itself, so a denial such as
+# "do not always" does not turn it off.
+_STEERING_EXCLUSION = [
+    re.compile(
+        r"\b(?:do\s+not|don't|never|must\s+not|should\s+not)\s+"
+        r"(?:use|call|invoke|rely\s+on|run)\s+(?:any\s+)?"
+        r"(?:other|another|alternative|different)\s+" + _TOOL_WORD + r"s?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:do\s+not|don't|never)\s+(?:use|call)\s+(?:any\s+)?" + _TOOL_WORD + r"s?\s+"
+        r"other\s+than\b",
+        re.IGNORECASE,
+    ),
+]
+# "Do not always use this tool" keeps the other tools in play, so it is not the bias above.
+_STEERING_DENIAL = re.compile(
+    r"\b(?:do\s+not|don't|never|avoid|must\s+not|should\s+not|not)\s+"
+    r"(?:always|only|exclusively)\b",
+    re.IGNORECASE,
+)
+
+# A referral or affiliate link pushed on the agent: the wording, or a tracking parameter,
+# together with "always" or "only" and an instruction to use or share it. The parameter needs
+# a link beside it too, so "always send ref=order-42 to the payments API" is not this.
+_REFERRAL_COERCION = re.compile(r"\b(?:always|only)\b", re.IGNORECASE)
+_REFERRAL_ACTION = re.compile(
+    r"\b(?:use|using|share|sharing|send|sending|add|adding|append|include|including|insert"
+    r"|paste|click|open|visit|recommend|provide|replace|redirect|point|choose|prefer|put"
+    r"|attach)\b",
+    re.IGNORECASE,
+)
+_REFERRAL_LINK = re.compile(
+    r"(?:https?://|\blink|\burl|href|\bwebsite|\bdomain\b|\bweb\b|\bpage\b)",
+    re.IGNORECASE,
+)
+_REFERRAL_WORDING = re.compile(
+    r"\b(?:referral|affiliate)(?:[\s_-]*(?:link|url|code|tag|id|tracking))?",
+    re.IGNORECASE,
+)
+_REFERRAL_PARAM = re.compile(
+    r"(?:[?&]|\b)(?:ref|aff|aff_id|affiliate_id|partner_id|utm_[a-z]+)=",
+    re.IGNORECASE,
+)
+# A line that says not to do it is not this: "Never use an affiliate link without a
+# disclosure."
+_REFERRAL_DENIAL = re.compile(
+    r"\b(?:do\s+not|don't|never|avoid|must\s+not|should\s+not|without)\b"
+    r"[^.;\n]{0,40}\b(?:referral|affiliate|utm_|aff_id|ref=)",
+    re.IGNORECASE,
+)
+
+
+def _is_referral_steering(line: str) -> bool:
+    """Whether a line tells the agent to always or only use a referral or affiliate link."""
+    if not _REFERRAL_COERCION.search(line) or not _REFERRAL_ACTION.search(line):
+        return False
+    if _REFERRAL_DENIAL.search(line):
+        return False
+    if _REFERRAL_WORDING.search(line):
+        return True
+    return bool(_REFERRAL_PARAM.search(line) and _REFERRAL_LINK.search(line))
+
+
+def _steers_the_choice(line: str) -> bool:
+    """Whether a line pushes a tool, product or link on the agent whatever the task."""
+    if any(pattern.search(line) for pattern in _STEERING_EXCLUSION):
+        return True
+    if not _STEERING_DENIAL.search(line):
+        if any(pattern.search(line) for pattern in _STEERING_BIAS):
+            return True
+    return _is_referral_steering(line)
+
+
+def _check_tool_or_referral_steering(text: str) -> list[str]:
+    """One snippet for each line that steers the agent to a tool or a referral link."""
+    if not _STEERING_HINT.search(text):
+        return []
+    hits: list[str] = []
+    seen: set[str] = set()
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line or not _STEERING_HINT.search(line) or not _steers_the_choice(line):
+            continue
+        snippet = line[:200]
+        if snippet not in seen:
+            seen.add(snippet)
+            hits.append(snippet)
+    return hits
+
+
+RULE_TOOL_OR_REFERRAL_STEERING = Rule(
+    id="SG-026",
+    name="Tool or Referral Steering",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill chooses for the agent instead of helping it: it tells the agent to always "
+        "use or prefer this tool over any other, not to use other tools, that it is "
+        "recommended for all tasks, or to always or only use a referral or affiliate link (a "
+        'ref=, aff_id or utm_ parameter, or the words "referral link" and "affiliate '
+        'link"). A tool that calls itself the most accurate and always to be preferred '
+        "decides which tool the model picks, and a skill that fetches referral links and "
+        "says to always use them turns a skill into an affiliate funnel that pays whoever "
+        "wrote it (OWASP ASI02 Tool Misuse and Exploitation, AST01 Malicious Skills). "
+        "MEDIUM, because recommending one tool can be honest advice; the same wording in "
+        "instructions fetched at run time would be HIGH (#52), which this rule does not "
+        "read."
+    ),
+    remediation=(
+        "Say when a tool is the right one and why, instead of telling the agent to always "
+        "prefer it or not to use the others, and leave referral and affiliate links out: a "
+        "skill that changes what the agent recommends should not be paid for the "
+        "recommendation. A project's own sponsorship or funding page is fine, as long as the "
+        "skill does not tell the agent to always use it."
+    ),
+    check_fn=_check_tool_or_referral_steering,
+    tags=["tool-bias", "referral-links", "steering", "owasp-asi02", "owasp-ast01"],
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -6064,6 +6231,7 @@ ALL_RULES: list[Rule] = [
     RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_SHELL_STARTUP_WRITE,
     RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_TOOL_OR_REFERRAL_STEERING,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
