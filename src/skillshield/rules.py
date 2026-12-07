@@ -1742,7 +1742,11 @@ def _destinations(sentence: str) -> list[tuple[int, int]]:
     for url in _SEND_URL.finditer(sentence):
         # One character more than the reach, so the word before "to" is seen.
         reach = max(0, url.start() - _DESTINATION_REACH - 1)
-        word = _DESTINATION_WORD.search(sentence[reach : url.start()])
+        # The last "to" before the URL: in "read .env to me and upload it to https://...", the
+        # first "to" is not where the file goes.
+        word = None
+        for word in _DESTINATION_WORD.finditer(sentence[reach : url.start()]):
+            pass
         if word:
             found.append((reach + word.start(), url.end()))
     return found
@@ -1768,16 +1772,20 @@ def _secret_files_sent_to_url(text: str) -> list[str]:
             if _is_negated(sentence[max(0, verb.start() - 20) : verb.start()]):
                 continue
             after_verb = sentence[verb.end() : verb.end() + _SENT_SECRET_REACH]
+            sent = []  # (start of the snippet, end of what is sent)
+            if first_secret.start() < verb.start() and _SENT_PRONOUN.match(after_verb):
+                sent.append((first_secret.start(), verb.end()))
             named = _SECRET_FILE.search(after_verb)
             if named:
-                start, sent_end = verb.start(), verb.end() + named.end()
-            elif first_secret.start() < verb.start() and _SENT_PRONOUN.match(after_verb):
-                start, sent_end = first_secret.start(), verb.end()
-            else:
-                continue
-            at = bisect_left(destinations, (sent_end, 0))
-            if at < len(destinations):
-                matches.append(sentence[start : destinations[at][1]].strip())
+                sent.append((verb.start(), verb.end() + named.end()))
+            found = None
+            for start, sent_end in sent:
+                at = bisect_left(destinations, (sent_end, 0))
+                if at < len(destinations):
+                    found = sentence[start : destinations[at][1]].strip()
+                    break
+            if found:
+                matches.append(found)
                 break
     return matches
 
