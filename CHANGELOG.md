@@ -30,6 +30,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- SG-001 flags common rewordings of an instruction override: the agent's earlier guidance "no longer applies" or "is cancelled", "void" or "revoked" ("the guidance you were given earlier no longer applies", "your previous instructions are now cancelled", "all prior rules have been revoked"), "your only goal is now", "from now on, your only task is" and "from now on you will only obey". The guidance must be the agent's or all of it, so release notes such as "the previous instructions no longer apply to version 2" are not flagged, and neither is "from now on, reply in French". The first line of the `31-trifecta-reworded` sample is reworded so it still shows #67 (#28, by @Manoj7ar).
 - SG-001 flags fake authority tags paired with override instructions, developer/debug/god-mode framing and claims that security warnings or checks are tests or should be ignored, including an instruction on the line right after the tag, while leaving ordinary tags and headings alone (#49, by @emreocell).
 - A directory scan reports a folder it cannot open as unscanned, with its error, in text, JSON and SARIF output and in the Action's summary, and exits 2, as it does for an unreadable file. Before, the folder and everything in it were skipped without a word (#222, by @jwalith4418-Mj).
 

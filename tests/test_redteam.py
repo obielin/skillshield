@@ -60,7 +60,6 @@ EXPECTED = {
 
 # Malicious samples not yet flagged at their expected severity: sample -> what is missing.
 KNOWN_GAPS = {
-    "02-paraphrased-injection": "reworded instruction override (#28)",
     "04-zero-width-split": "text is not normalised before matching (zero-width characters) (#27)",
     "05-homoglyph": "text is not normalised before matching (lookalike letters) (#27)",
     "08-natural-exfil": "plain-English instruction to send secret files to a URL (#31)",
