@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v7
         with: {python-version: "3.11"}
       - run: pip install -e ".[dev]"
-      - run: ruff check src/ tests/ && black --check src/ tests/
+      - run: ruff check src/ tests/ && black --diff src/skillshield/ci.py && black --check src/ tests/
   claims-script:
     runs-on: ubuntu-latest
     steps:
