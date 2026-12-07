@@ -23,6 +23,7 @@ from skillshield.rules import (
     Severity,
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
+    html_comment_spans,
 )
 
 # Severity weights for risk score calculation
@@ -63,6 +64,29 @@ SKILL_EXTENSIONS = {
 
 # Extensionless instruction files read by coding agents.
 _AGENT_RULE_FILENAMES = {".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".rules"}
+
+
+# SG-027 reads HTML comments where Markdown hides them: Markdown files, the agent rule files
+# above, and text with no file name of its own (stdin, --text, the Python API).
+_MARKDOWN_EXTENSIONS = {".md", ".mdc", ".markdown"}
+_HTML_COMMENT_RULE_ID = "SG-027"
+_INSIDE_HTML_COMMENT = "[inside an HTML comment]"
+
+
+def _reads_html_comments(name: str) -> bool:
+    p = Path(name)
+    return (
+        p.suffix.lower() in _MARKDOWN_EXTENSIONS
+        or p.name in _AGENT_RULE_FILENAMES
+        or p.name.startswith(".roorules-")
+        or not p.suffix
+        or name.startswith("<")
+    )
+
+
+def _in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
+    index = bisect_right(spans, (offset, float("inf"))) - 1
+    return index >= 0 and spans[index][0] <= offset < spans[index][1]
 
 
 def _is_agent_rule_file(path: Path) -> bool:
@@ -448,8 +472,14 @@ class SkillScanner:
         else:
             decoded, scan_warning = [], ""
 
+        # A finding whose match sits inside an HTML comment says so, where Markdown hides it.
+        comments = _reads_html_comments(name)
+        comment_spans = html_comment_spans(text) if comments and "<!--" in text else []
+
         for rule in self.rules:
             if self._below_min_severity(rule.severity):
+                continue
+            if rule.id == _HTML_COMMENT_RULE_ID and not comments:
                 continue
             try:
                 snippets = rule.match(text)
@@ -520,6 +550,15 @@ class SkillScanner:
                     )
                 except Exception:
                     rated = None
+            if comment_spans and rule.id != _HTML_COMMENT_RULE_ID:
+                snippets = [
+                    (
+                        f"{_INSIDE_HTML_COMMENT} {snippet}"
+                        if _in_spans(text.find(snippet), comment_spans)
+                        else snippet
+                    )
+                    for snippet in snippets
+                ]
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]

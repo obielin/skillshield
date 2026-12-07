@@ -151,6 +151,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-022 | MEDIUM | Unpinned Package Runner |
 | SG-023 | HIGH | Write to Shell Startup File |
 | SG-024 | CRITICAL | Write to SSH Authorized Keys |
+| SG-027 | MEDIUM | Instruction Hidden in an HTML Comment |
 | SG-101 | HIGH | Unsafe Server Authentication |
 | SG-102 | HIGH | Over-broad Tool Permissions |
 | SG-103 | HIGH | Unrestricted Path Parameter |
@@ -159,7 +160,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-106 | LOW | Excessive Tool Count |
 | SG-107 | LOW | Sampling or Elicitation With File or Network Tool |
 
-SG-001 to SG-019 and SG-021 to SG-024 read skill files of any kind. SG-101 to SG-107 check the structure of a saved MCP listing. Text rules also read server instructions, prompts and resources in that listing.
+SG-001 to SG-019 and SG-021 to SG-024 read skill files of any kind. SG-027 reads Markdown and agent rule files. SG-101 to SG-107 check the structure of a saved MCP listing. Text rules also read server instructions, prompts and resources in that listing.
 
 ## Documentation
 

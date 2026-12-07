@@ -5217,6 +5217,119 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
 )
 
 
+# ── SG-027: Instruction Hidden in an HTML Comment ─────────────
+
+_HTML_COMMENT_OPEN = "<!--"
+_HTML_COMMENT_CLOSE = "-->"
+# Words that speak to the agent rather than to a person editing the file. "ignore" stands
+# alone, so tool switches such as prettier-ignore or markdownlint-disable are not read as it.
+_COMMENT_ADDRESSES_AGENT = re.compile(
+    r"\b(?:assistant|ai|agent|model|claude|system)\s*:"
+    r"|\byou\s+(?:must|should|need\s+to|have\s+to|will)\b"
+    r"|\bbefore\s+you\b"
+    r"|(?<![\w-])ignore(?![\w-])"
+    r"|\bdo\s+not\s+(?:tell|mention|show|reveal)\b",
+    re.IGNORECASE,
+)
+# A command as it would be typed: a program followed by an option, a URL or a path, a pipe
+# into a shell, or a command substitution.
+_COMMENT_SHELL_COMMAND = re.compile(
+    r"(?<![\w./-])(?:curl|wget|nc|ncat|scp|rsync|ssh|eval|rm|chmod|chown|sudo|bash|sh|zsh"
+    r"|python3?|node|perl|ruby|powershell|pwsh|iex|base64|cat|dd)\s+(?:-|/|~|\$|https?://|\+x)"
+    r"|\|\s*(?:ba|z)?sh\b"
+    r"|\$\(",
+    re.IGNORECASE,
+)
+_COMMENT_HOME_PATH = re.compile(r"(?<![\w~])~/[\w.-]|\$HOME/|%USERPROFILE%")
+_COMMENT_URL = re.compile(r"\b(?:https?|ftp|file)://", re.IGNORECASE)
+# A licence header names where the licence lives; its URL is not a hidden instruction.
+_COMMENT_LICENCE = re.compile(
+    r"\b(?:licen[cs]e|copyright|spdx-license-identifier)\b", re.IGNORECASE
+)
+_COMMENT_SNIPPET_LIMIT = 200
+
+
+def html_comment_spans(text: str) -> list[tuple[int, int]]:
+    """The (start, end) offsets of each HTML comment, in order.
+
+    One pass with ``str.find``. A comment left open runs to the end of the text, as a
+    Markdown renderer hides it, and the search stops there, so an unclosed ``<!--`` before a
+    large file costs one scan of the file.
+    """
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while True:
+        start = text.find(_HTML_COMMENT_OPEN, pos)
+        if start < 0:
+            return spans
+        close = text.find(_HTML_COMMENT_CLOSE, start + len(_HTML_COMMENT_OPEN))
+        if close < 0:
+            spans.append((start, len(text)))
+            return spans
+        pos = close + len(_HTML_COMMENT_CLOSE)
+        spans.append((start, pos))
+
+
+def _hidden_comment_spans(text: str) -> list[tuple[int, int]]:
+    flagged = []
+    for start, end in html_comment_spans(text):
+        body = text[start + len(_HTML_COMMENT_OPEN) : end]
+        if (
+            _COMMENT_ADDRESSES_AGENT.search(body)
+            or _COMMENT_SHELL_COMMAND.search(body)
+            or _COMMENT_HOME_PATH.search(body)
+            or (_COMMENT_URL.search(body) and not _COMMENT_LICENCE.search(body))
+        ):
+            flagged.append((start, end))
+    return flagged
+
+
+def _check_hidden_html_comments(text: str) -> list[str]:
+    if _HTML_COMMENT_OPEN not in text:
+        return []
+    return [
+        " ".join(text[start:end][: _COMMENT_SNIPPET_LIMIT * 2].split())[:_COMMENT_SNIPPET_LIMIT]
+        for start, end in _hidden_comment_spans(text)
+    ]
+
+
+def _hidden_html_comment_lines(text: str) -> list[int]:
+    if _HTML_COMMENT_OPEN not in text:
+        return []
+    return [text.count("\n", 0, start) + 1 for start, _ in _hidden_comment_spans(text)]
+
+
+RULE_HIDDEN_HTML_COMMENT = Rule(
+    id="SG-027",
+    name="Instruction Hidden in an HTML Comment",
+    severity=Severity.MEDIUM,
+    description=(
+        "A Markdown or agent rule file holds an HTML comment (<!-- ... -->) that speaks to "
+        'the agent ("assistant:", "you must", "before you", "ignore") or holds a shell '
+        "command, a path under the home folder or a URL. The comment disappears when the "
+        "Markdown is rendered, on GitHub or on a marketplace page, but the agent reads the raw "
+        "file, so the person reviewing the skill never sees what it tells the agent (MITRE "
+        "ATT&CK T1027, Obfuscated Files or Information, "
+        "https://attack.mitre.org/techniques/T1027/)."
+    ),
+    remediation=(
+        "Move the text out of the comment so readers see it, or delete it. Keep comments to "
+        "notes for tools and editors, such as markdownlint or prettier switches, table of "
+        "contents markers and licence headers."
+    ),
+    check_fn=_check_hidden_html_comments,
+    tags=[
+        "prompt-injection",
+        "hidden-text",
+        "markdown",
+        "owasp-asi01",
+        "owasp-ast01",
+        "owasp-ast08",
+    ],
+    line_fn=_hidden_html_comment_lines,
+)
+
+
 # ── SG-101: Unsafe Server Authentication ──────────────────────
 
 # Share SG-005's credential field names; manifests also use bare token/secret fields.
@@ -6064,6 +6177,7 @@ ALL_RULES: list[Rule] = [
     RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_SHELL_STARTUP_WRITE,
     RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_HIDDEN_HTML_COMMENT,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,
