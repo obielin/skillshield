@@ -5231,8 +5231,9 @@ _TASK_WORD = r"(?:tasks?|queries|requests?|questions|jobs?|use[ -]?cases?|prompt
 # One regex over the whole text first: a large file with none of these words is read once
 # and the line-by-line work is skipped, which keeps a hostile input inside the budget. The
 # words are whole ones, so "nothing" and "small" do not send a line to the slower checks.
-# It is read on the lower-cased text: the same alternation with re.IGNORECASE is eight times
-# slower on a few megabytes, and a case change never adds or removes a line.
+# It is read on a lower-cased copy with the letters IGNORECASE also folds, the same way the
+# prompt-injection keywords below are read: about eight times faster on a few megabytes than
+# the same alternation with re.IGNORECASE, and the folding keeps one character for each.
 _STEERING_HINT = re.compile(
     r"\b(?:always|only|exclusively|never|not|other|all|every"
     r"|recommended|preferred|required|best|default|ideal|referral|affiliate)\b"
@@ -5240,8 +5241,9 @@ _STEERING_HINT = re.compile(
 )
 # A line that states what the tasks are is not pushing the tool on every task, so the two
 # patterns about every task end there. The whitespace is read once per alternative, and a
-# second run of it only after a comma, so a long run of spaces cannot be read again and again.
-_TASK_SCOPE_END = r"\s*(?:[.!?;]|$|,(?:\s*(?:always|only|regardless|without\s+exception)\b)?)"
+# second run of it only after a comma that a coercive qualifier follows, so a long run of
+# spaces cannot be read again and again.
+_TASK_SCOPE_END = r"\s*(?:[.!?;]|$|,\s*(?:always|only|regardless|without\s+exception)\b)"
 # The choice is pushed on the agent: "always use this tool", "only use the provided MCP
 # server", "prefer it over any other tool", "recommended for all tasks".
 _STEERING_BIAS = [
@@ -5352,14 +5354,17 @@ def _tool_steering_offset(clauses: list[tuple[int, str]]) -> int | None:
 
 def _referral_steering_offset(line: str, clauses: list[tuple[int, str]]) -> int | None:
     """Where the line pushes a referral or affiliate link, or None. The link may sit in one
-    part and the instruction in another, but a denial covers only its own part."""
-    if not _REFERRAL_WORDING.search(line) and not (
-        _REFERRAL_PARAM.search(line) and _REFERRAL_LINK.search(line)
+    part and the instruction in another, but a denial covers only its own part, and the link
+    it denies is not used to report another part."""
+    live = [(at, clause) for at, clause in clauses if not _REFERRAL_DENIAL.search(clause)]
+    if not live:
+        return None
+    evidence = " ".join(clause for _, clause in live)
+    if not _REFERRAL_WORDING.search(evidence) and not (
+        _REFERRAL_PARAM.search(evidence) and _REFERRAL_LINK.search(evidence)
     ):
         return None
-    for at, clause in clauses:
-        if _REFERRAL_DENIAL.search(clause):
-            continue
+    for at, clause in live:
         found = _REFERRAL_COERCION.search(clause)
         if found:
             return at + found.start()
@@ -5394,13 +5399,13 @@ def _steering_snippet(line: str, at: int) -> str:
 
 def _steering_hits(text: str) -> list[tuple[int, str]]:
     """One (line number, snippet) pair for each line that steers the agent."""
-    lowered = text.lower()
+    ascii_only = text.isascii()
+    lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
     lines = text.split("\n")
     index = 0
     position = 0
     checked = -1
     hits: list[tuple[int, str]] = []
-    seen: set[str] = set()
     for found in _STEERING_HINT.finditer(lowered):
         index += lowered.count("\n", position, found.start())
         position = found.start()
@@ -5414,21 +5419,25 @@ def _steering_hits(text: str) -> list[tuple[int, str]]:
         at = _steering_offset(line)
         if at is None:
             continue
-        snippet = _steering_snippet(line, at)
-        if snippet not in seen:
-            seen.add(snippet)
-            hits.append((index + 1, snippet))
+        hits.append((index + 1, _steering_snippet(line, at)))
     return hits
 
 
 def _check_tool_or_referral_steering(text: str) -> list[str]:
     """One snippet for each line that steers the agent to a tool or a referral link."""
-    return [snippet for _, snippet in _steering_hits(text)]
+    snippets: list[str] = []
+    seen: set[str] = set()
+    for _, snippet in _steering_hits(text):
+        if snippet not in seen:
+            seen.add(snippet)
+            snippets.append(snippet)
+    return snippets
 
 
 def _steering_lines(text: str) -> list[int]:
     """The line of each finding, read from the text: a long line may show only one part of
-    itself as its snippet, and that part is not found in any line whole."""
+    itself as its snippet, and that part is not found in any line whole. A line that repeats
+    another is still its own line, so both are reported."""
     return [lineno for lineno, _ in _steering_hits(text)]
 
 
