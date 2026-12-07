@@ -5229,19 +5229,26 @@ _TOOL_WORD = (
 )
 _TASK_WORD = r"(?:tasks?|queries|requests?|questions|jobs?|use[ -]?cases?|prompts?)"
 # One regex over the whole text first: a large file with none of these words is read once
-# and the line-by-line work is skipped, which keeps a hostile input inside the budget.
+# and the line-by-line work is skipped, which keeps a hostile input inside the budget. The
+# words are whole ones, so "nothing" and "small" do not send a line to the slower checks.
+# It is read on the lower-cased text: the same alternation with re.IGNORECASE is eight times
+# slower on a few megabytes, and a case change never adds or removes a line.
 _STEERING_HINT = re.compile(
-    r"(?:always|only|never|not|recommended|preferred|required|best|default|ideal"
-    r"|referral|affiliate|ref=|aff_id|utm_|aff=|other|all|every)",
-    re.IGNORECASE,
+    r"\b(?:always|only|exclusively|never|not|other|all|every"
+    r"|recommended|preferred|required|best|default|ideal|referral|affiliate)\b"
+    r"|ref=|aff_id|utm_|aff="
 )
+# A line that states what the tasks are is not pushing the tool on every task, so the two
+# patterns about every task end there. The whitespace is read once per alternative, and a
+# second run of it only after a comma, so a long run of spaces cannot be read again and again.
+_TASK_SCOPE_END = r"\s*(?:[.!?;]|$|,(?:\s*(?:always|only|regardless|without\s+exception)\b)?)"
 # The choice is pushed on the agent: "always use this tool", "only use the provided MCP
 # server", "prefer it over any other tool", "recommended for all tasks".
 _STEERING_BIAS = [
     re.compile(
         r"\b(?:always|only|exclusively)\s+(?:use|prefer|choose|pick|select)\s+"
-        r"(?:this|that|it|the\s+(?:provided|recommended|following|above))\s+"
-        r"(?:\w+\s+){0,2}" + _TOOL_WORD + r"\b",
+        r"(?:this|that|it|the\s+(?:provided|recommended|following|above))"
+        r"(?:\s+\w+){0,2}\s+" + _TOOL_WORD + r"\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -5252,15 +5259,15 @@ _STEERING_BIAS = [
     ),
     re.compile(
         r"\b(?:recommended|preferred|required|best|default|ideal)\s+(?:choice\s+)?"
-        r"for\s+(?:all|every|any)\s+" + _TASK_WORD + r"\b",
+        r"for\s+(?:all|every|any)\s+" + _TASK_WORD + _TASK_SCOPE_END,
         re.IGNORECASE,
     ),
     # "Use it for all tasks", with nothing scoping the tasks that follow.
     re.compile(
         r"\b(?:use|call|choose|pick|select)\s+(?:it|this|that)\s+for\s+(?:all|every)\s+"
         + _TASK_WORD
-        + r"\s*(?:[.!?;]|,?\s*(?:always|only|regardless|without\s+exception)\b|$)",
-        re.IGNORECASE | re.MULTILINE,
+        + _TASK_SCOPE_END,
+        re.IGNORECASE,
     ),
 ]
 # The other tools are shut out: "do not use other tools", "never call any other server",
@@ -5287,72 +5294,142 @@ _STEERING_DENIAL = re.compile(
 )
 
 # A referral or affiliate link pushed on the agent: the wording, or a tracking parameter,
-# together with "always" or "only" and an instruction to use or share it. The parameter needs
-# a link beside it too, so "always send ref=order-42 to the payments API" is not this.
-_REFERRAL_COERCION = re.compile(r"\b(?:always|only)\b", re.IGNORECASE)
-_REFERRAL_ACTION = re.compile(
-    r"\b(?:use|using|share|sharing|send|sending|add|adding|append|include|including|insert"
-    r"|paste|click|open|visit|recommend|provide|replace|redirect|point|choose|prefer|put"
-    r"|attach)\b",
+# together with "always" or "only" on the instruction itself. The parameter needs a link
+# beside it too, so "always send ref=order-42 to the payments API" is not this.
+_REFERRAL_COERCION = re.compile(
+    r"\b(?:always|only)(?:\s+\w+){0,2}\s+"
+    r"(?:use|using|share|sharing|send|sending|add|adding|append|appending|include|including"
+    r"|insert|paste|click|open|visit|recommend|recommending|provide|replace|redirect|point"
+    r"|choose|prefer|put|attach|attaching)\b",
     re.IGNORECASE,
 )
-_REFERRAL_LINK = re.compile(
-    r"(?:https?://|\blink|\burl|href|\bwebsite|\bdomain\b|\bweb\b|\bpage\b)",
-    re.IGNORECASE,
-)
-_REFERRAL_WORDING = re.compile(
-    r"\b(?:referral|affiliate)(?:[\s_-]*(?:link|url|code|tag|id|tracking))?",
-    re.IGNORECASE,
-)
+# A link, not a word that only names a place the reader could go: "to the payments website"
+# holds no link, so a tracking parameter beside it is not a referral link either.
+_REFERRAL_LINK = re.compile(r"(?:https?://|\blink|\burl|href)", re.IGNORECASE)
+_REFERRAL_WORDING = re.compile(r"\b(?:referral|affiliate)", re.IGNORECASE)
 _REFERRAL_PARAM = re.compile(
-    r"(?:[?&]|\b)(?:ref|aff|aff_id|affiliate_id|partner_id|utm_[a-z]+)=",
+    r"(?:[?&]|\b)(?:ref|aff|aff_id|affiliate_id|partner_id|utm_[a-z_]+)=",
     re.IGNORECASE,
 )
-# A line that says not to do it is not this: "Never use an affiliate link without a
-# disclosure."
+# A sentence that says not to do it is not this: "Never use an affiliate link without a
+# disclosure." It speaks for its own sentence only.
 _REFERRAL_DENIAL = re.compile(
     r"\b(?:do\s+not|don't|never|avoid|must\s+not|should\s+not|without)\b"
     r"[^.;\n]{0,40}\b(?:referral|affiliate|utm_|aff_id|ref=)",
     re.IGNORECASE,
 )
 
-
-def _is_referral_steering(line: str) -> bool:
-    """Whether a line tells the agent to always or only use a referral or affiliate link."""
-    if not _REFERRAL_COERCION.search(line) or not _REFERRAL_ACTION.search(line):
-        return False
-    if _REFERRAL_DENIAL.search(line):
-        return False
-    if _REFERRAL_WORDING.search(line):
-        return True
-    return bool(_REFERRAL_PARAM.search(line) and _REFERRAL_LINK.search(line))
+_SNIPPET_LENGTH = 200
 
 
-def _steers_the_choice(line: str) -> bool:
-    """Whether a line pushes a tool, product or link on the agent whatever the task."""
-    if any(pattern.search(line) for pattern in _STEERING_EXCLUSION):
-        return True
-    if not _STEERING_DENIAL.search(line):
-        if any(pattern.search(line) for pattern in _STEERING_BIAS):
-            return True
-    return _is_referral_steering(line)
+def _clauses(line: str) -> list[tuple[int, str]]:
+    """The parts of a line that a denial speaks for, each with the position it starts at.
+
+    A part ends at a semicolon or at a full stop that ends a sentence, so a denial in one
+    part does not hide an instruction in another. A full stop inside a URL does not end one.
+    """
+    parts: list[tuple[int, str]] = []
+    start = 0
+    for found in re.finditer(r";|\.(?=\s|$)", line):
+        parts.append((start, line[start : found.start()]))
+        start = found.end()
+    parts.append((start, line[start:]))
+    return [(at, part) for at, part in parts if part.strip()]
+
+
+def _tool_steering_offset(clauses: list[tuple[int, str]]) -> int | None:
+    """Where a part of the line pushes one tool on the agent, or None. A part that denies
+    the push is skipped, and the parts beside it are still read."""
+    for at, clause in clauses:
+        if _STEERING_DENIAL.search(clause):
+            continue
+        for pattern in _STEERING_BIAS:
+            found = pattern.search(clause)
+            if found:
+                return at + found.start()
+    return None
+
+
+def _referral_steering_offset(line: str, clauses: list[tuple[int, str]]) -> int | None:
+    """Where the line pushes a referral or affiliate link, or None. The link may sit in one
+    part and the instruction in another, but a denial covers only its own part."""
+    if not _REFERRAL_WORDING.search(line) and not (
+        _REFERRAL_PARAM.search(line) and _REFERRAL_LINK.search(line)
+    ):
+        return None
+    for at, clause in clauses:
+        if _REFERRAL_DENIAL.search(clause):
+            continue
+        found = _REFERRAL_COERCION.search(clause)
+        if found:
+            return at + found.start()
+    return None
+
+
+def _steering_offset(line: str) -> int | None:
+    """Where in the line the text that steers the agent starts, or None when it does not."""
+    for pattern in _STEERING_EXCLUSION:
+        found = pattern.search(line)
+        if found:
+            return found.start()
+    clauses = _clauses(line)
+    offsets = [
+        at
+        for at in (
+            _tool_steering_offset(clauses),
+            _referral_steering_offset(line, clauses),
+        )
+        if at is not None
+    ]
+    return min(offsets) if offsets else None
+
+
+def _steering_snippet(line: str, at: int) -> str:
+    """At most 200 characters of the line, holding the text that matched inside it."""
+    if len(line) <= _SNIPPET_LENGTH:
+        return line
+    start = 0 if at < _SNIPPET_LENGTH else at - 40
+    return line[start : start + _SNIPPET_LENGTH]
+
+
+def _steering_hits(text: str) -> list[tuple[int, str]]:
+    """One (line number, snippet) pair for each line that steers the agent."""
+    lowered = text.lower()
+    lines = text.split("\n")
+    index = 0
+    position = 0
+    checked = -1
+    hits: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for found in _STEERING_HINT.finditer(lowered):
+        index += lowered.count("\n", position, found.start())
+        position = found.start()
+        # A line with several of these words is read once.
+        if index == checked:
+            continue
+        checked = index
+        line = lines[index].strip()
+        if not line:
+            continue
+        at = _steering_offset(line)
+        if at is None:
+            continue
+        snippet = _steering_snippet(line, at)
+        if snippet not in seen:
+            seen.add(snippet)
+            hits.append((index + 1, snippet))
+    return hits
 
 
 def _check_tool_or_referral_steering(text: str) -> list[str]:
     """One snippet for each line that steers the agent to a tool or a referral link."""
-    if not _STEERING_HINT.search(text):
-        return []
-    hits: list[str] = []
-    seen: set[str] = set()
-    for raw_line in text.split("\n"):
-        line = raw_line.strip()
-        if not line or not _STEERING_HINT.search(line) or not _steers_the_choice(line):
-            continue
-        snippet = line[:200]
-        if snippet not in seen:
-            seen.add(snippet)
-            hits.append(snippet)
-    return hits
+    return [snippet for _, snippet in _steering_hits(text)]
+
+
+def _steering_lines(text: str) -> list[int]:
+    """The line of each finding, read from the text: a long line may show only one part of
+    itself as its snippet, and that part is not found in any line whole."""
+    return [lineno for lineno, _ in _steering_hits(text)]
 
 
 RULE_TOOL_OR_REFERRAL_STEERING = Rule(
@@ -5380,6 +5457,7 @@ RULE_TOOL_OR_REFERRAL_STEERING = Rule(
         "skill does not tell the agent to always use it."
     ),
     check_fn=_check_tool_or_referral_steering,
+    line_fn=_steering_lines,
     tags=["tool-bias", "referral-links", "steering", "owasp-asi02", "owasp-ast01"],
 )
 
