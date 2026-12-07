@@ -5287,8 +5287,10 @@ def _hidden_comment_spans(text: str) -> list[tuple[int, int]]:
 def _check_hidden_html_comments(text: str) -> list[str]:
     if _HTML_COMMENT_OPEN not in text:
         return []
+    # Whitespace is folded before the cut, so a run of blanks cannot push the words that
+    # matched out of the snippet.
     return [
-        " ".join(text[start:end][: _COMMENT_SNIPPET_LIMIT * 2].split())[:_COMMENT_SNIPPET_LIMIT]
+        " ".join(text[start:end].split())[:_COMMENT_SNIPPET_LIMIT]
         for start, end in _hidden_comment_spans(text)
     ]
 
@@ -5296,7 +5298,14 @@ def _check_hidden_html_comments(text: str) -> list[str]:
 def _hidden_html_comment_lines(text: str) -> list[int]:
     if _HTML_COMMENT_OPEN not in text:
         return []
-    return [text.count("\n", 0, start) + 1 for start, _ in _hidden_comment_spans(text)]
+    # Lines are counted on from the previous comment, so many comments cost one pass.
+    lines: list[int] = []
+    line, counted = 1, 0
+    for start, _ in _hidden_comment_spans(text):
+        line += text.count("\n", counted, start)
+        counted = start
+        lines.append(line)
+    return lines
 
 
 RULE_HIDDEN_HTML_COMMENT = Rule(
