@@ -78,8 +78,7 @@ def _reads_html_comments(name: str) -> bool:
     p = Path(name)
     return (
         p.suffix.lower() in _MARKDOWN_EXTENSIONS
-        or p.name in _AGENT_RULE_FILENAMES
-        or p.name.startswith(".roorules-")
+        or _is_agent_rule_file(p)
         or not p.suffix
         or name.startswith("<")
     )
