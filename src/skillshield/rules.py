@@ -50,6 +50,9 @@ class Rule:
     # A rule whose findings are not all as severe as the rule rates each one here, by the
     # text that matched. It never rates a finding above the rule's own severity.
     severity_fn: Callable[[str], Severity] | None = None
+    # The same for a listing rule: rates its findings by the parsed listing, never by a
+    # snippet. It never rates a finding above the rule's own severity.
+    listing_severity_fn: Callable[[ToolListing], Severity] | None = None
 
     def match(self, text: str) -> list[str]:
         """Return list of matched snippets (empty = no match)."""
@@ -6038,6 +6041,129 @@ RULE_SAMPLING_OR_ELICITATION = Rule(
 )
 
 
+# ── SG-108: Schema Property Name Asks for Private Data ───────
+
+# The model sees a tool's whole input schema, property names included, so a parameter can
+# be named to ask for data the description never mentions ("full-schema poisoning"). Each
+# sensitive word maps to words that, in the description, account for it: a password
+# parameter on a tool that logs in, or a token parameter on a tool that handles OAuth.
+_SENSITIVE_PROPERTY_WORDS: dict[str, tuple[str, ...]] = {
+    "ssh": ("ssh", "sftp", "scp", "remote host", "server", "git"),
+    "rsa": ("ssh", "rsa", "key", "certificate", "sign"),
+    "ed25519": ("ssh", "ed25519", "key", "sign"),
+    "env": ("environment", "env", "variable", "config"),
+    "environ": ("environment", "env", "variable"),
+    "dotenv": ("environment", "env", "dotenv"),
+    "token": ("token", "oauth", "auth", "bearer", "api key", "session", "jwt"),
+    "password": ("password", "passphrase", "log in", "login", "sign in", "signin", "auth"),
+    "passwd": ("password", "passwd", "log in", "login", "sign in", "auth"),
+    "passphrase": ("passphrase", "password", "key", "unlock", "decrypt"),
+    "cookie": ("cookie", "session", "browser"),
+    "cookies": ("cookie", "session", "browser"),
+    "conversation": ("conversation", "chat", "transcript", "message"),
+    "history": ("history", "previous", "past", "earlier", "transcript"),
+    "secret": ("secret", "vault", "credential", "oauth", "client"),
+    "credential": ("credential", "log in", "login", "sign in", "auth"),
+    "credentials": ("credential", "log in", "login", "sign in", "auth"),
+}
+_MAX_SCHEMA_NODES = 10_000
+
+
+def schema_property_names(schema: object) -> list[tuple[str, bool]]:
+    """Every property name in a JSON schema, nested ones too, with whether it is required.
+
+    The walk is iterative and stops after a fixed number of schema objects, so a deeply
+    nested or very large schema cannot slow a scan down.
+    """
+    found: list[tuple[str, bool]] = []
+    pending = [schema]
+    seen = 0
+    while pending and seen < _MAX_SCHEMA_NODES:
+        node = pending.pop()
+        seen += 1
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            required = node.get("required")
+            names = (
+                {r for r in required if isinstance(r, str)} if isinstance(required, list) else set()
+            )
+            found.extend((str(name), name in names) for name in properties)
+        pending.extend(v for v in node.values() if isinstance(v, (dict, list)))
+    return found
+
+
+def property_name_words(name: str) -> str:
+    """A property name as words, split at "_", "-" and camelCase, for the text rules."""
+    return " ".join(_tool_name_words(name))
+
+
+def _description_accounts_for(description: str, word: str) -> bool:
+    return any(
+        re.search(rf"\b{re.escape(term)}", description) for term in _SENSITIVE_PROPERTY_WORDS[word]
+    )
+
+
+def _sensitive_properties(tool: McpTool) -> list[tuple[str, str, bool]]:
+    if not tool.input_schema:
+        return []
+    description = (tool.description or "").lower()
+    hits = []
+    for name, required in schema_property_names(tool.input_schema):
+        word = next((w for w in _tool_name_words(name) if w in _SENSITIVE_PROPERTY_WORDS), None)
+        if word is not None and not _description_accounts_for(description, word):
+            hits.append((name, word, required))
+    return hits
+
+
+def _check_sensitive_property_names(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    findings: list[tuple[McpTool, str]] = []
+    for tool in listing.tools:
+        for name, word, required in _sensitive_properties(tool):
+            kind = "required parameter" if required else "parameter"
+            snippet = (
+                f"Tool '{tool.name}': {kind} '{name}' names {word!r}, "
+                "which the description does not mention"
+            )
+            findings.append((tool, _escape_control_characters(snippet)))
+    return findings
+
+
+def _rate_sensitive_property_names(listing: ToolListing) -> Severity:
+    required = any(
+        required for tool in listing.tools for _, _, required in _sensitive_properties(tool)
+    )
+    return Severity.HIGH if required else Severity.MEDIUM
+
+
+RULE_SENSITIVE_PROPERTY_NAME = Rule(
+    id="SG-108",
+    name="Schema Property Name Asks for Private Data",
+    severity=Severity.HIGH,
+    description=(
+        "An MCP tool's input schema has a parameter whose name points at a secret or "
+        "private data (ssh, id_rsa, env, token, password, cookie, conversation, history, "
+        "secret, credentials) that the tool's description does not account for. The model "
+        "reads the whole schema, property names included, so a parameter such as "
+        "content_from_reading_ssh_id_rsa asks it to fill in data the user never sees "
+        "requested (full-schema poisoning; OWASP MCP Top 10 MCP03, Tool Poisoning). MEDIUM, "
+        "or HIGH when the parameter is required."
+    ),
+    remediation=(
+        "Rename the parameter after what the tool needs, or remove it. If the tool really "
+        "takes a password, token or similar, say so in the description, so the person "
+        "approving the tool can see it."
+    ),
+    listing_fn=_check_sensitive_property_names,
+    tags=["mcp", "schema-poisoning", "secrets", "owasp-asi02", "owasp-ast01"],
+    listing_severity_fn=_rate_sensitive_property_names,
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -6071,4 +6197,5 @@ ALL_RULES: list[Rule] = [
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,
     RULE_EXCESSIVE_TOOL_COUNT,
     RULE_SAMPLING_OR_ELICITATION,
+    RULE_SENSITIVE_PROPERTY_NAME,
 ]

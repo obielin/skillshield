@@ -23,6 +23,8 @@ from skillshield.rules import (
     Severity,
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
+    property_name_words,
+    schema_property_names,
 )
 
 # Severity weights for risk score calculation
@@ -520,6 +522,13 @@ class SkillScanner:
                     )
                 except Exception:
                     rated = None
+            if hits and rule.listing_severity_fn is not None and listing is not None:
+                try:
+                    rated = _at_most(
+                        _highest(rated, rule.listing_severity_fn(listing)), rule.severity
+                    )
+                except Exception:
+                    pass
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
@@ -554,7 +563,21 @@ class SkillScanner:
             # The same text in many fields (a repeated enum value) is scanned once.
             field_results: dict[str, SkillScanResult] = {}
             surfaces: list[tuple[str, int, list]] = [
-                (f"tool {tool.name!r}", tool.line, [tool.name, tool.description, tool.input_schema])
+                (
+                    f"tool {tool.name!r}",
+                    tool.line,
+                    # Property names reach the model too, so the text rules read them,
+                    # split into words ("ignore_previous_instructions" as a sentence).
+                    [
+                        tool.name,
+                        tool.description,
+                        tool.input_schema,
+                        [
+                            property_name_words(n)
+                            for n, _ in schema_property_names(tool.input_schema)
+                        ],
+                    ],
+                )
                 for tool in listing.tools
             ]
             surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
