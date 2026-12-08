@@ -74,13 +74,18 @@ _HTML_COMMENT_RULE_ID = "SG-027"
 _INSIDE_HTML_COMMENT = "[inside an HTML comment]"
 
 
+_UNNAMED_TEXT = {"skill", "my_skill"}
+
+
 def _reads_html_comments(name: str) -> bool:
     p = Path(name)
     return (
         p.suffix.lower() in _MARKDOWN_EXTENSIONS
         or _is_agent_rule_file(p)
-        or not p.suffix
+        # Text with no file of its own: stdin and --text ("<stdin>", "<inline>") and the
+        # Python API's default name. A real extensionless file such as LICENSE is not read.
         or name.startswith("<")
+        or name in _UNNAMED_TEXT
     )
 
 
@@ -524,7 +529,8 @@ class SkillScanner:
                 hits = []
             found_decoded: list[tuple[str, int]] = []
             matched_payloads: list[str] = []
-            if rule.id != "SG-008":
+            # SG-027 reads comments a renderer hides in the file itself, not in decoded text.
+            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID):
                 for payload, payload_line in decoded:
                     try:
                         found = rule.match(payload)
