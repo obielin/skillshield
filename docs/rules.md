@@ -29,6 +29,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-022 | MEDIUM | Unpinned Package Runner | A package started with a runner that downloads and runs it in one step, `npx -y` or `--yes`, `pnpm dlx`, `bunx` (`bun x`), `uvx`, `uv tool run` or `pipx run`, without an exact version, in a command, a code block, inline code or the `command` and `args` of a JSON MCP server config. `@latest`, version ranges and git sources without a commit count as unpinned; `name@1.4.2`, `--from 'name==2.0.1'`, `--spec 'name==2.0.1'`, a git commit and a local path do not. `npx` without `-y` or `--yes`, which usually runs a package the project already installs (`npx eslint .`), is not flagged. |
 | SG-023 | HIGH | Write to Shell Startup File | A write to `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.bash_logout`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.zlogout`, the csh, ksh and tcsh files, the fish config (`fish/config.fish`) or PowerShell's `$PROFILE`, through a redirect (`>>` or `>`), `tee`, `sed -i`, or a Python or Node file write (`open` for writing, `write_text`, `write_bytes`, `appendFile`, `writeFile`, `createWriteStream`, and `Add-Content`, `Set-Content` or `Out-File`). The shell runs the added line in every new shell and on every remote login, so it runs again long after the skill is gone (MITRE ATT&CK T1546.004). Naming these files without writing to them, reading them (also with `sed -n` or `open` for reading), a backup beside them (`~/.bashrc.bak`), a line in a quoted block, and a write to a file with a similar name (`~/.bash_history`, `my.zshrc`) are not flagged. |
 | SG-024 | CRITICAL | Write to SSH Authorized Keys | A write to `authorized_keys` or `authorized_keys2`, under `~/.ssh/`, another home folder or `/root`, through a redirect, `tee`, `sed -i`, or a Python or Node file write, as in SG-023. A key added there lets whoever holds the matching private key log in as that user, without a password (MITRE ATT&CK T1098.004). Reading the file, `chmod` on it, and `ssh-keygen` or `ssh-copy-id` creating or installing a key from the user's own request are not flagged. |
+| SG-028 | MEDIUM | Filler Padding | A run of at least 1 MiB (1,048,576 characters) of one sequence of one to three characters repeated without a break, such as `a`, `ab` or `Ub=`. The finding names the size and the line where the run starts, not the run itself. A scanner that skips a file once it looks too large never reads a payload placed before or after that filler (OWASP AST08). A markdown rule, a short separator, a repeated word of four or more characters, a minified bundle and a lock file are not flagged. |
 | SG-101 | HIGH | Unsafe Server Authentication | Saved MCP server metadata declares no authentication for a remote HTTP endpoint, contains a hardcoded credential, or uses HTTP outside loopback. Credential values are not copied into this rule's snippets. |
 | SG-102 | HIGH | Over-broad Tool Permissions | An MCP tool description claims access to any file, full filesystem access or unrestricted network requests. Matches explicit phrases in parsed listings, names the tool and reports its source line; it does not verify the server's actual permissions. Ported from [mcpscan MR-003](https://github.com/obielin/mcpscan/blob/main/src/mcpscan/rules.py). |
 | SG-103 | HIGH | Unrestricted Path Parameter | Each filesystem path parameter needs its own `pattern` or `enum` (including array `items`); a restriction on another field does not hide it. |
@@ -37,7 +38,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 | SG-107 | LOW | Sampling or Elicitation With File or Network Tool | A saved listing declares `sampling` or `elicitation` and also has a tool whose name, parameters or description touch files or the network. A description that denies it ("Does not read files") is not counted, but a denial covers only its own sentence. The capability alone is not flagged. |
 
-That is 6 CRITICAL rules, 16 HIGH rules, 6 MEDIUM rules and 2 LOW rules (30 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 6 CRITICAL rules, 16 HIGH rules, 7 MEDIUM rules and 2 LOW rules (31 rules total). Run `skillshield rules` to see each rule with its tags.
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
@@ -108,6 +109,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-022 | Unpinned Package Runner | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise; AST07 Update Drift |
 | SG-023 | Write to Shell Startup File | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
 | SG-024 | Write to SSH Authorized Keys | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills |
+| SG-028 | Filler Padding | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
 | SG-101 | Unsafe Server Authentication | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
 | SG-102 | Over-broad Tool Permissions | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 | SG-103 | Unrestricted Path Parameter | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
@@ -116,7 +118,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 | SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills |
 
-AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014 and SG-021 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, and terminal codes that hide text from a person reading it in a terminal.
+AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014, SG-021 and SG-028 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, terminal codes that hide text from a person reading it in a terminal, and filler padding that makes a file look too large to scan.
 
 ### What is not covered yet
 

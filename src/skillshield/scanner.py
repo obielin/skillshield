@@ -17,10 +17,13 @@ from typing import Callable
 from skillshield.mcp import ListingError, ToolListing, parse_listing
 from skillshield.models import BatchScanReport, Finding, SkillScanResult
 from skillshield.rules import (
+    _FILLER_MIN_CHARS,
     ALL_RULES,
     RULE_COMPILED_PYTHON,
+    RULE_FILLER_PADDING,
     Rule,
     Severity,
+    _text_without_filler,
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
 )
@@ -253,6 +256,19 @@ def _locate(lines: list[str], snippet: str) -> list[int]:
 _MAX_SNIPPETS_LOCATED = 50
 
 
+def _remap_lines(numbers: set[int] | list[int], line_map: list[int]) -> set[int]:
+    """Collapsed-text line numbers, put back onto the original file."""
+    mapped: set[int] = set()
+    last = len(line_map) - 1
+    for number in numbers:
+        if number < 1 or last < 1:
+            continue
+        original = line_map[number] if number <= last else line_map[last]
+        if original >= 1:
+            mapped.add(original)
+    return mapped
+
+
 def _find_all_line_numbers(text: str, snippets: list[str]) -> list[int]:
     """The lines of every snippet of a finding, once each, in order."""
     lines = text.splitlines()
@@ -433,10 +449,23 @@ class SkillScanner:
         t0 = time.time()
         findings: list[Finding] = []
 
+        # Filler padding (SG-028) is a megabyte or more of one to three characters repeated.
+        # Collapse it before every other text rule, which would otherwise read each of those
+        # characters, and put their line numbers back onto the original file. The padding
+        # rule itself still reads the original, so its own line is the line the run starts on.
+        # A scan that runs only SG-028, or only listing rules, does not build that copy.
+        # Other text rules still collapse when SG-028 itself was left out of the set.
+        body = text
+        line_map: list[int] = []
+        if len(text) >= _FILLER_MIN_CHARS and any(
+            rule.listing_fn is None and rule.id != RULE_FILLER_PADDING.id for rule in self.rules
+        ):
+            body, line_map = _text_without_filler(text)
+
         # Text hidden in Unicode tag characters is read with every rule too, and the finding
         # says it was hidden. Each character of it knows the line it came from, taken from the
         # text itself: a line number is never read back from a snippet, which the skill wrote.
-        hidden, hidden_owners = hidden_tag_text_with_lines(text)
+        hidden, hidden_owners = hidden_tag_text_with_lines(body)
         # Base64 text payloads are decoded once and read with every rule but SG-008, which would
         # only flag the encoding again. A match in decoded text joins that rule's one finding,
         # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
@@ -444,15 +473,17 @@ class SkillScanner:
         reuse_cached = _base64_budget is not None
         budget = _base64_budget if _base64_budget is not None else _Base64Budget()
         if any(rule.id == "SG-008" for rule in self.rules):
-            decoded, scan_warning = _decode_base64_payloads(text, budget, reuse_cached=reuse_cached)
+            decoded, scan_warning = _decode_base64_payloads(body, budget, reuse_cached=reuse_cached)
         else:
             decoded, scan_warning = [], ""
 
         for rule in self.rules:
             if self._below_min_severity(rule.severity):
                 continue
+            # Other rules read the collapsed text. This rule reads the original run.
+            subject = text if line_map and rule.id == RULE_FILLER_PADDING.id else body
             try:
-                snippets = rule.match(text)
+                snippets = rule.match(subject)
             except Exception:
                 snippets = []
             try:
@@ -481,29 +512,39 @@ class SkillScanner:
             if rule.id == "SG-008":
                 # These snippets are generated from invisible text and can share a visible prefix
                 # with unrelated source lines. Use their captured source locations instead.
-                unicode_matches = hidden_tag_match_details(text)
+                unicode_matches = hidden_tag_match_details(subject)
                 generated = {snippet for _, snippet in unicode_matches}
                 searchable = [snippet for snippet in snippets if snippet not in generated]
-                line_numbers = set(_find_all_line_numbers(text, searchable))
+                line_numbers = set(_find_all_line_numbers(subject, searchable))
                 line_numbers.update(lineno for lineno, _ in unicode_matches)
             elif not snippets:
                 line_numbers = set()
             elif rule.line_fn is not None:
                 try:
-                    line_numbers = set(rule.line_fn(text))
+                    line_numbers = set(rule.line_fn(subject))
                 except Exception:
-                    line_numbers = set(_find_all_line_numbers(text, snippets))
+                    line_numbers = set(_find_all_line_numbers(subject, snippets))
             elif rule.pattern is not None:
-                line_numbers = set(_pattern_line_numbers(text, rule.pattern))
+                line_numbers = set(_pattern_line_numbers(subject, rule.pattern))
             else:
-                line_numbers = set(_find_all_line_numbers(text, snippets))
+                line_numbers = set(_find_all_line_numbers(subject, snippets))
+            if line_map and subject is not text:
+                line_numbers = _remap_lines(line_numbers, line_map)
             # A match in the hidden text reports the lines whose characters it is made of.
             for match in found_hidden:
                 start = hidden.find(match)
                 owners = hidden_owners[start : start + len(match)] if start >= 0 else []
-                line_numbers.update(owners or hidden_owners)
+                chosen = owners or hidden_owners
+                if line_map:
+                    chosen = _remap_lines(chosen, line_map)
+                line_numbers.update(chosen)
             # A match in decoded Base64 reports the line the payload is on.
-            line_numbers.update(payload_line for _, payload_line in found_decoded)
+            if line_map:
+                line_numbers.update(
+                    _remap_lines((payload_line for _, payload_line in found_decoded), line_map)
+                )
+            else:
+                line_numbers.update(payload_line for _, payload_line in found_decoded)
             # A listing finding reports the line where its tool starts.
             line_numbers.update(tool.line for tool, _ in hits)
             line_numbers = sorted(n for n in line_numbers if n >= 1)
@@ -512,7 +553,7 @@ class SkillScanner:
             # If it cannot, the finding keeps the rule's own severity.
             rated = None
             if rule.severity_fn is not None:
-                matched = ([text] if snippets else []) + ([hidden] if found_hidden else [])
+                matched = ([subject] if snippets else []) + ([hidden] if found_hidden else [])
                 try:
                     rated = _at_most(
                         _highest(*(rule.severity_fn(part) for part in matched + matched_payloads)),
