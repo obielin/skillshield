@@ -821,7 +821,7 @@ class SkillScanner:
         broken = ""
         if p.suffix.lower() in LISTING_EXTENSIONS:
             try:
-                listing = parse_listing(text, p.suffix)
+                listing = parse_listing(text, p.suffix, p.name)
             except ListingError as e:
                 broken = f"malformed MCP tool listing: {e}"
         result = self.scan_text(

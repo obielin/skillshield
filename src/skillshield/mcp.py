@@ -10,7 +10,9 @@ An agent reads that text before it calls anything. SkillShield recognises:
 - a JSON-RPC response: tools/list, initialize (its "instructions"), prompts/list,
   prompts/get (when "messages" are present), resources/list or
   resources/templates/list;
-- a .jsonl file with one tool object per line.
+- a .jsonl file with one tool object per line;
+- an A2A agent card (served at /.well-known/agent-card.json): its description and
+  each skill's name, description, examples and tags become text the model reads.
 
 A JSON file is only a listing when it also has a sign that it comes from MCP:
 a top-level "serverInfo" or "jsonrpc", or a tool with an "inputSchema". A file
@@ -90,6 +92,7 @@ class ToolListing:
         entries:      Instructions, prompts and resources, in file order
         sampling:     The server declares the "sampling" capability
         elicitation:  The server declares the "elicitation" capability
+        card:         The whole A2A agent card when format is "a2a", else None
     """
 
     tools: list[McpTool]
@@ -101,6 +104,7 @@ class ToolListing:
     entries: list[McpEntry] = field(default_factory=list)
     sampling: bool = False
     elicitation: bool = False
+    card: dict[str, Any] | None = None
 
 
 class ListingError(ValueError):
@@ -112,13 +116,14 @@ _LISTING_KEY = re.compile(r'"(?:tools"\s*:|jsonrpc")')
 _WHITESPACE = re.compile(r"[ \t\n\r]*")
 
 
-def parse_listing(text: str, suffix: str) -> ToolListing | None:
+def parse_listing(text: str, suffix: str, filename: str = "") -> ToolListing | None:
     """
     Read a file's text as an MCP listing.
 
     Args:
         text:   The file's text, with line endings normalised to "\\n"
         suffix: The file's extension, such as ".json" or ".jsonl"
+        filename: The file's name, so agent-card.json is read as an A2A agent card
 
     Returns:
         The listing, or None when the file is not one.
@@ -129,13 +134,13 @@ def parse_listing(text: str, suffix: str) -> ToolListing | None:
     text = text[1:] if text.startswith("\ufeff") else text
     suffix = suffix.lower()
     if suffix == ".json":
-        return _parse_json(text)
+        return _parse_json(text, filename.lower() in _AGENT_CARD_NAMES)
     if suffix == ".jsonl":
         return _parse_jsonl(text)
     return None
 
 
-def _parse_json(text: str) -> ToolListing | None:
+def _parse_json(text: str, card_name: bool = False) -> ToolListing | None:
     try:
         data = json.loads(text)
     except (ValueError, RecursionError) as exc:
@@ -145,6 +150,8 @@ def _parse_json(text: str) -> ToolListing | None:
         raise ListingError(f"invalid JSON: {where}") from None
     if not isinstance(data, dict):
         return None
+    if _is_agent_card(data, card_name):
+        return _agent_card(data, text)
 
     result = data.get("result")
     # A JSON-RPC body lives under "result". A tools/list saved with the tools
@@ -202,6 +209,67 @@ def _parse_json(text: str) -> ToolListing | None:
         entries=_surface_entries(holder, text, prefix),
         sampling=_capability(data, result, "sampling"),
         elicitation=_capability(data, result, "elicitation"),
+    )
+
+
+# The A2A well-known path is agent-card.json; earlier drafts of the spec used agent.json.
+_AGENT_CARD_NAMES = frozenset({"agent-card.json", "agent.json"})
+# Fields only an A2A agent card carries beside its name and skills.
+_AGENT_CARD_KEYS = (
+    "url",
+    "protocolVersion",
+    "capabilities",
+    "defaultInputModes",
+    "supportedInterfaces",
+    "securitySchemes",
+)
+
+
+def _is_agent_card(data: dict[str, Any], card_name: bool) -> bool:
+    """An agent card by its file name, or by a name, a skills list and one more card field."""
+    if "tools" in data or "jsonrpc" in data or not isinstance(data.get("skills"), list):
+        return False
+    # A signed MCP listing keeps its MCP handling. An unsigned one with MCP text is
+    # still read as a card, and that text is added to the card's entries below.
+    if "serverInfo" in data:
+        return False
+    if card_name:
+        return True
+    return isinstance(data.get("name"), str) and any(key in data for key in _AGENT_CARD_KEYS)
+
+
+def _agent_card(data: dict[str, Any], text: str) -> ToolListing:
+    card = data["name"] if isinstance(data.get("name"), str) else ""
+    label = f"agent card {card!r}" if card else "agent card"
+    entries = [
+        McpEntry(
+            label,
+            "",
+            _value_line(text, ["description"]) if "description" in data else 1,
+            [data.get("name"), data.get("description"), data.get("provider")],
+        )
+    ]
+    try:
+        # Instructions, prompts or resources beside the card are read as they are in MCP.
+        entries.extend(_surface_entries(data, text, []))
+    except ListingError:
+        pass
+    skills = data["skills"]
+    for i, (skill, line) in enumerate(zip(skills, _tool_lines(text, ["skills"], len(skills)))):
+        if not isinstance(skill, dict):
+            continue
+        name = next(
+            (skill[key] for key in ("name", "id") if isinstance(skill.get(key), str)), f"#{i + 1}"
+        )
+        values = [skill.get(key) for key in ("name", "description", "examples", "tags")]
+        entries.append(McpEntry(f"{label} skill", name, line, values))
+    return ToolListing(
+        tools=[],
+        format="a2a",
+        auth=data.get("securitySchemes"),
+        url=data.get("url"),
+        entries=entries,
+        card=data,
     )
 
 

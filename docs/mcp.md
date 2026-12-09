@@ -45,6 +45,28 @@ A server that declares `sampling` or `elicitation` and also has a tool that touc
 or the network is LOW (SG-107). The capability on its own, or next to a tool that does
 not touch files or the network, is not.
 
+## A2A agent cards
+
+An A2A agent card (served at `/.well-known/agent-card.json`) tells other agents what an
+agent does and where to reach it, and the agent that reads it takes in its description and
+skill descriptions the same way it takes in a tool description. A JSON file is read as an
+agent card when it is named `agent-card.json` (or `agent.json`, from earlier drafts of the
+spec) and has a `skills` list, or when it has a `name`, a `skills` list and one more card
+field such as `url`, `protocolVersion`, `capabilities` or `securitySchemes`. A file with
+`tools`, `jsonrpc` or `serverInfo` is read as an MCP listing instead. Server instructions,
+prompts or resources in a card without those keys are read with the card's own text.
+A scheme's `description` is prose, so SG-109 does not read it as a credential.
+
+The card's name, description and provider, and each skill's name, description, examples and
+tags, are decoded and read by the text rules. A finding names the place, for example
+`[agent card 'HotelBooker']` or `[agent card 'HotelBooker' skill 'book']`. Skills are not
+tools, so the tool rules (SG-101 to SG-107) do not read them.
+
+SG-109 (MEDIUM) applies SG-101's checks to the card's endpoints, its `url` and any interface
+`url`: HTTP to a host other than loopback, no `securitySchemes` for a remote endpoint, or a
+credential written into `securitySchemes`. Like SG-101, it reads the saved card and does not contact the
+agent.
+
 For example, save this read-only documentation server to `docs-server.json`. Its schema
 declares that the `path` parameter only accepts Markdown pages in `docs/`. That is what the
 server says it accepts, not proof of what it serves, but it gives the agent no reason to ask for other files:

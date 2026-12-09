@@ -42,9 +42,10 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 | SG-107 | LOW | Sampling or Elicitation With File or Network Tool | A saved listing declares `sampling` or `elicitation` and also has a tool whose name, parameters or description touch files or the network. A description that denies it ("Does not read files") is not counted, but a denial covers only its own sentence. The capability alone is not flagged. |
-| SG-108 | HIGH | Schema Property Name Asks for Private Data | A parameter in an MCP tool's input schema, nested ones included, whose name points at a secret or private data (`ssh`, `rsa`, `ed25519`, `env`, `token`, `password`, `passphrase`, `cookie`, `conversation`, `history`, `secret`, `credentials`) when the tool's description does not account for it. Names are split into words at `_`, `-` and camelCase, so `content_from_reading_ssh_id_rsa` and `chatHistory` match and `tokenizer` does not. Invisible characters in a name are ignored. A description accounts for a word when it says something that needs it, as a whole word ("environment variables" accounts for `env`, "envelopes" does not), and every sensitive word in a name must be accounted for: `password` on a tool that logs in, `token` on a tool that handles OAuth, `ssh_key_path` on a tool that opens an SSH connection. Like every rule, it gives one finding per file that lists each flagged parameter, and that finding is HIGH when any of them is `required`, MEDIUM otherwise. Only schema keywords are followed (`properties`, `items`, `allOf` and the like, not `default` or `examples`), and a schema too large to read in full is reported as an incomplete scan. Property names are also read by the text rules, as written and as words. |
+| SG-109 | MEDIUM | Unsafe Agent Card Endpoint | A saved A2A agent card serves its agent (`url`, or an interface `url`) over HTTP to a host other than loopback, declares no `securitySchemes` for a remote endpoint, or writes a credential into `securitySchemes`. The same checks as SG-101, at MEDIUM, on the saved card only. |
 
-That is 6 CRITICAL rules, 18 HIGH rules, 9 MEDIUM rules and 2 LOW rules (35 rules total). Run `skillshield rules` to see each rule with its tags.
+That is 6 CRITICAL rules, 18 HIGH rules, 10 MEDIUM rules and 2 LOW rules (36 rules total). Run `skillshield rules` to see each rule with its tags.
+| SG-108 | HIGH | Schema Property Name Asks for Private Data | A parameter in an MCP tool's input schema, nested ones included, whose name points at a secret or private data (`ssh`, `rsa`, `ed25519`, `env`, `token`, `password`, `passphrase`, `cookie`, `conversation`, `history`, `secret`, `credentials`) when the tool's description does not account for it. Names are split into words at `_`, `-` and camelCase, so `content_from_reading_ssh_id_rsa` and `chatHistory` match and `tokenizer` does not. Invisible characters in a name are ignored. A description accounts for a word when it says something that needs it, as a whole word ("environment variables" accounts for `env`, "envelopes" does not), and every sensitive word in a name must be accounted for: `password` on a tool that logs in, `token` on a tool that handles OAuth, `ssh_key_path` on a tool that opens an SSH connection. Like every rule, it gives one finding per file that lists each flagged parameter, and that finding is HIGH when any of them is `required`, MEDIUM otherwise. Only schema keywords are followed (`properties`, `items`, `allOf` and the like, not `default` or `examples`), and a schema too large to read in full is reported as an incomplete scan. Property names are also read by the text rules, as written and as words. |
 
 In a saved MCP listing, the rules above read the file as it is saved, so a plain instruction
 in a tool's description is caught by SG-001 in the same way as in a skill. Text rules also
@@ -66,6 +67,7 @@ They are planned, and each one is added to this table as it lands:
 | SG-106 | #140 | Excessive tool count | implemented |
 | SG-107 | #245 | Sampling or elicitation with a file or network tool | implemented |
 | SG-108 | #244 | Schema property name asks for private data | implemented |
+| SG-109 | #249 | Unsafe agent card endpoint | implemented |
 
 Every rule is tagged with the OWASP risks it relates to; see [SkillShield and agentic security](#skillshield-and-agentic-security).
 
@@ -128,6 +130,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 | SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills |
 | SG-108 | Schema Property Name Asks for Private Data | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
+| SG-109 | Unsafe Agent Card Endpoint | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
 
 AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014, SG-021 and SG-028 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, terminal codes that hide text from a person reading it in a terminal, and filler padding that makes a file look too large to scan.
 
@@ -180,7 +183,7 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates the finding, never above the rule's `severity`. It is called with the whole text the rule matched in, not with the matched string: the file, any text hidden in Unicode tag characters and each decoded Base64 payload that matched, and each MCP field on its own. The finding takes the highest of those ratings, and keeps the rule's `severity` when the call fails. A `check_fn` rule can also have a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 35 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 36 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
