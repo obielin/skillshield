@@ -28,6 +28,8 @@ from skillshield.rules import (
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
     html_comment_spans,
+    property_name_words,
+    walk_schema_property_names,
 )
 
 # Severity weights for risk score calculation
@@ -650,6 +652,14 @@ class SkillScanner:
                     )
                 except Exception:
                     rated = None
+            if hits and rule.listing_severity_fn is not None and listing is not None:
+                try:
+                    rated = _at_most(
+                        _highest(rated, rule.listing_severity_fn(listing)), rule.severity
+                    )
+                except Exception:
+                    pass
+
             if comment_spans and rule.id != _HTML_COMMENT_RULE_ID:
                 snippets = _mark_snippets_in_comments(text, rule, snippets, comment_spans)
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
@@ -685,10 +695,37 @@ class SkillScanner:
             by_rule = {finding.rule_id: finding for finding in findings}
             # The same text in many fields (a repeated enum value) is scanned once.
             field_results: dict[str, SkillScanResult] = {}
+            schema_walks: dict[int, bool] = {}
+
+            def _schema_names(tool):
+                found, complete = walk_schema_property_names(tool.input_schema)
+                schema_walks[id(tool)] = complete
+                return found
+
             surfaces: list[tuple[str, int, list]] = [
-                (f"tool {tool.name!r}", tool.line, [tool.name, tool.description, tool.input_schema])
-                for tool in listing.tools
+                (
+                    f"tool {tool.name!r}",
+                    tool.line,
+                    # Property names reach the model too, so the text rules read them,
+                    # split into words ("ignore_previous_instructions" as a sentence).
+                    [
+                        tool.name,
+                        tool.description,
+                        tool.input_schema,
+                        # The decoded name as written too, so a name in a script the
+                        # splitter does not keep (Chinese, say) still reaches the rules.
+                        [text for n in names for text in (n, property_name_words(n))],
+                    ],
+                )
+                for tool, names in (
+                    (tool, [n for n, _ in _schema_names(tool)]) for tool in listing.tools
+                )
             ]
+            if any(not complete for complete in schema_walks.values()):
+                scan_warning = scan_warning or (
+                    "an MCP tool's input schema was too large to read in full; "
+                    "property names past the limit were not checked"
+                )
             surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
             for label, line, values in surfaces:
                 tool_hits: dict[str, tuple[Rule, list[str]]] = {}
