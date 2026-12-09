@@ -17,12 +17,17 @@ from typing import Callable
 from skillshield.mcp import ListingError, ToolListing, parse_listing
 from skillshield.models import BatchScanReport, Finding, SkillScanResult
 from skillshield.rules import (
+    _FILLER_MIN_CHARS,
     ALL_RULES,
     RULE_COMPILED_PYTHON,
+    RULE_FILLER_PADDING,
     Rule,
     Severity,
+    _escape_control_characters,
+    _text_without_filler,
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
+    html_comment_spans,
     property_name_words,
     walk_schema_property_names,
 )
@@ -65,6 +70,61 @@ SKILL_EXTENSIONS = {
 
 # Extensionless instruction files read by coding agents.
 _AGENT_RULE_FILENAMES = {".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".rules"}
+
+
+# SG-027 reads HTML comments where Markdown hides them: Markdown files and the agent rule
+# files below. Text passed in directly is read when its name has no extension, as for
+# stdin, --text and the Python API's default name.
+_MARKDOWN_EXTENSIONS = {".md", ".mdc"}
+_HTML_COMMENT_RULE_ID = "SG-027"
+_INSIDE_HTML_COMMENT = "[inside an HTML comment]"
+
+
+_UNNAMED_TEXT = {"skill", "my_skill"}
+
+
+def _reads_html_comments(name: str) -> bool:
+    p = Path(name)
+    return (
+        p.suffix.lower() in _MARKDOWN_EXTENSIONS
+        or _is_agent_rule_file(p)
+        # Text with no file of its own: stdin and --text ("<stdin>", "<inline>") and the
+        # Python API's default name. A real extensionless file such as LICENSE is not read.
+        or name.startswith("<")
+        or name in _UNNAMED_TEXT
+    )
+
+
+def _in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
+    index = bisect_right(spans, (offset, float("inf"))) - 1
+    return index >= 0 and spans[index][0] <= offset < spans[index][1]
+
+
+def _mark_snippets_in_comments(
+    text: str, rule: Rule, snippets: list[str], spans: list[tuple[int, int]]
+) -> list[str]:
+    """Mark each snippet whose match sits inside an HTML comment.
+
+    A pattern rule's snippets are its matches in order, so each one is placed by its own
+    match offset. Other snippets are placed by their next occurrence after the one before,
+    so a repeated snippet is checked where it repeats rather than at its first copy. A
+    snippet that is not in the text as written is left unmarked.
+    """
+    if rule.pattern is not None:
+        offsets = [m.start() for m in rule.pattern.finditer(text)]
+        if len(offsets) == len(snippets):
+            return [
+                f"{_INSIDE_HTML_COMMENT} {s}" if _in_spans(o, spans) else s
+                for s, o in zip(snippets, offsets)
+            ]
+    marked = []
+    after: dict[str, int] = {}
+    for snippet in snippets[:_MAX_SNIPPETS_LOCATED]:
+        offset = text.find(snippet, after.get(snippet, 0)) if snippet else -1
+        if offset >= 0:
+            after[snippet] = offset + 1
+        marked.append(f"{_INSIDE_HTML_COMMENT} {snippet}" if _in_spans(offset, spans) else snippet)
+    return marked + snippets[_MAX_SNIPPETS_LOCATED:]
 
 
 def _is_agent_rule_file(path: Path) -> bool:
@@ -255,6 +315,30 @@ def _locate(lines: list[str], snippet: str) -> list[int]:
 _MAX_SNIPPETS_LOCATED = 50
 
 
+def _remap_lines(numbers: set[int] | list[int], line_map: list[int]) -> set[int]:
+    """Collapsed-text line numbers, put back onto the original file."""
+    mapped: set[int] = set()
+    last = len(line_map) - 1
+    for number in numbers:
+        if number < 1 or last < 1:
+            continue
+        original = line_map[number] if number <= last else line_map[last]
+        if original >= 1:
+            mapped.add(original)
+    return mapped
+
+
+def _remap_line(number: int, line_map: list[int] | None) -> int:
+    """One collapsed-text line, put back onto the original file.
+
+    An empty map means the text was not collapsed, and the number is already the file's.
+    """
+    if not line_map:
+        return number
+    mapped = _remap_lines([number], line_map)
+    return min(mapped) if mapped else number
+
+
 def _find_all_line_numbers(text: str, snippets: list[str]) -> list[int]:
     """The lines of every snippet of a finding, once each, in order."""
     lines = text.splitlines()
@@ -301,13 +385,19 @@ class _Base64Budget:
 
 
 def _decode_base64_payloads(
-    text: str, budget: _Base64Budget | None = None, *, reuse_cached: bool = False
+    text: str,
+    budget: _Base64Budget | None = None,
+    *,
+    reuse_cached: bool = False,
+    line_map: list[int] | None = None,
 ) -> tuple[list[tuple[str, int]], str]:
     """Decode the Base64 runs in text that hold mostly printable UTF-8 text.
 
     Returns the decoded payloads with the line each one starts on, and a warning naming what was
     not decoded: a payload over the size limit, or the payloads after the total limit. The warning
-    is empty when every payload was read, so a skipped payload is never silent.
+    is empty when every payload was read, so a skipped payload is never silent. A line named in
+    the warning is read through `line_map` when filler was collapsed, so it points at the original
+    file. The line returned with a payload stays a line of `text`.
     """
     decoded_payloads: list[tuple[str, int]] = []
     skipped: list[str] = []
@@ -321,13 +411,16 @@ def _decode_base64_payloads(
     for match in _BASE64_RE.finditer(text):
         encoded = match.group(0)
         line_number = bisect_right(newline_positions, match.start()) + 1
+        # The warning names the original file. The line stored with a payload stays in this
+        # text; scan_text maps that one with the other findings.
+        warning_line = _remap_line(line_number, line_map)
 
         if len(encoded) > _MAX_BASE64_CHARS:
             # Only the first oversized payload is described, so the warning stays short however
             # many there are; the rest are counted.
             if not oversized:
                 skipped.append(
-                    f"a Base64 payload of {len(encoded):,} characters on line {line_number} is "
+                    f"a Base64 payload of {len(encoded):,} characters on line {warning_line} is "
                     f"over the {_MAX_BASE64_CHARS:,}-character limit and was not decoded"
                 )
             oversized += 1
@@ -343,7 +436,7 @@ def _decode_base64_payloads(
         # under the size limit cannot exhaust CPU time.
         if budget.total + len(encoded) > _MAX_TOTAL_BASE64_CHARS:
             skipped.append(
-                f"Base64 decoding stopped at line {line_number}, because the aggregate limit of "
+                f"Base64 decoding stopped at line {warning_line}, because the aggregate limit of "
                 f"{_MAX_TOTAL_BASE64_CHARS:,} characters was reached; later payloads were not "
                 "decoded"
             )
@@ -420,6 +513,7 @@ class SkillScanner:
         listing: ToolListing | None = None,
         *,
         _base64_budget: _Base64Budget | None = None,
+        _reads_comments: bool | None = None,
     ) -> SkillScanResult:
         """
         Scan a skill provided as plain text.
@@ -435,10 +529,23 @@ class SkillScanner:
         t0 = time.time()
         findings: list[Finding] = []
 
+        # Filler padding (SG-028) is a megabyte or more of one to three characters repeated.
+        # Collapse it before every other text rule, which would otherwise read each of those
+        # characters, and put their line numbers back onto the original file. The padding
+        # rule itself still reads the original, so its own line is the line the run starts on.
+        # A scan that runs only SG-028, or only listing rules, does not build that copy.
+        # Other text rules still collapse when SG-028 itself was left out of the set.
+        body = text
+        line_map: list[int] = []
+        if len(text) >= _FILLER_MIN_CHARS and any(
+            rule.listing_fn is None and rule.id != RULE_FILLER_PADDING.id for rule in self.rules
+        ):
+            body, line_map = _text_without_filler(text)
+
         # Text hidden in Unicode tag characters is read with every rule too, and the finding
         # says it was hidden. Each character of it knows the line it came from, taken from the
         # text itself: a line number is never read back from a snippet, which the skill wrote.
-        hidden, hidden_owners = hidden_tag_text_with_lines(text)
+        hidden, hidden_owners = hidden_tag_text_with_lines(body)
         # Base64 text payloads are decoded once and read with every rule but SG-008, which would
         # only flag the encoding again. A match in decoded text joins that rule's one finding,
         # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
@@ -446,15 +553,27 @@ class SkillScanner:
         reuse_cached = _base64_budget is not None
         budget = _base64_budget if _base64_budget is not None else _Base64Budget()
         if any(rule.id == "SG-008" for rule in self.rules):
-            decoded, scan_warning = _decode_base64_payloads(text, budget, reuse_cached=reuse_cached)
+            decoded, scan_warning = _decode_base64_payloads(
+                body, budget, reuse_cached=reuse_cached, line_map=line_map
+            )
         else:
             decoded, scan_warning = [], ""
+
+        # A finding whose match sits inside an HTML comment says so, where Markdown hides it.
+        # scan_file decides from the path; text passed in directly is judged by its name.
+        comments = _reads_html_comments(name) if _reads_comments is None else _reads_comments
+        comment_spans = html_comment_spans(text) if comments and "<!--" in text else []
 
         for rule in self.rules:
             if self._below_min_severity(rule.severity):
                 continue
+            # Other rules read the collapsed text. This rule reads the original run.
+            subject = text if line_map and rule.id == RULE_FILLER_PADDING.id else body
+
+            if rule.id == _HTML_COMMENT_RULE_ID and not comments:
+                continue
             try:
-                snippets = rule.match(text)
+                snippets = rule.match(subject)
             except Exception:
                 snippets = []
             try:
@@ -467,7 +586,8 @@ class SkillScanner:
                 hits = []
             found_decoded: list[tuple[str, int]] = []
             matched_payloads: list[str] = []
-            if rule.id != "SG-008":
+            # SG-027 reads comments a renderer hides in the file itself, not in decoded text.
+            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID):
                 for payload, payload_line in decoded:
                     try:
                         found = rule.match(payload)
@@ -483,29 +603,39 @@ class SkillScanner:
             if rule.id == "SG-008":
                 # These snippets are generated from invisible text and can share a visible prefix
                 # with unrelated source lines. Use their captured source locations instead.
-                unicode_matches = hidden_tag_match_details(text)
+                unicode_matches = hidden_tag_match_details(subject)
                 generated = {snippet for _, snippet in unicode_matches}
                 searchable = [snippet for snippet in snippets if snippet not in generated]
-                line_numbers = set(_find_all_line_numbers(text, searchable))
+                line_numbers = set(_find_all_line_numbers(subject, searchable))
                 line_numbers.update(lineno for lineno, _ in unicode_matches)
             elif not snippets:
                 line_numbers = set()
             elif rule.line_fn is not None:
                 try:
-                    line_numbers = set(rule.line_fn(text))
+                    line_numbers = set(rule.line_fn(subject))
                 except Exception:
-                    line_numbers = set(_find_all_line_numbers(text, snippets))
+                    line_numbers = set(_find_all_line_numbers(subject, snippets))
             elif rule.pattern is not None:
-                line_numbers = set(_pattern_line_numbers(text, rule.pattern))
+                line_numbers = set(_pattern_line_numbers(subject, rule.pattern))
             else:
-                line_numbers = set(_find_all_line_numbers(text, snippets))
+                line_numbers = set(_find_all_line_numbers(subject, snippets))
+            if line_map and subject is not text:
+                line_numbers = _remap_lines(line_numbers, line_map)
             # A match in the hidden text reports the lines whose characters it is made of.
             for match in found_hidden:
                 start = hidden.find(match)
                 owners = hidden_owners[start : start + len(match)] if start >= 0 else []
-                line_numbers.update(owners or hidden_owners)
+                chosen = owners or hidden_owners
+                if line_map:
+                    chosen = _remap_lines(chosen, line_map)
+                line_numbers.update(chosen)
             # A match in decoded Base64 reports the line the payload is on.
-            line_numbers.update(payload_line for _, payload_line in found_decoded)
+            if line_map:
+                line_numbers.update(
+                    _remap_lines((payload_line for _, payload_line in found_decoded), line_map)
+                )
+            else:
+                line_numbers.update(payload_line for _, payload_line in found_decoded)
             # A listing finding reports the line where its tool starts.
             line_numbers.update(tool.line for tool, _ in hits)
             line_numbers = sorted(n for n in line_numbers if n >= 1)
@@ -514,7 +644,7 @@ class SkillScanner:
             # If it cannot, the finding keeps the rule's own severity.
             rated = None
             if rule.severity_fn is not None:
-                matched = ([text] if snippets else []) + ([hidden] if found_hidden else [])
+                matched = ([subject] if snippets else []) + ([hidden] if found_hidden else [])
                 try:
                     rated = _at_most(
                         _highest(*(rule.severity_fn(part) for part in matched + matched_payloads)),
@@ -529,6 +659,9 @@ class SkillScanner:
                     )
                 except Exception:
                     pass
+
+            if comment_spans and rule.id != _HTML_COMMENT_RULE_ID:
+                snippets = _mark_snippets_in_comments(text, rule, snippets, comment_spans)
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
@@ -611,7 +744,9 @@ class SkillScanner:
                         )
                         field_result = field_results.get(readable)
                         if field_result is None:
-                            field_result = field_scanner.scan_text(readable, _base64_budget=budget)
+                            field_result = field_scanner.scan_text(
+                                readable, _base64_budget=budget, _reads_comments=comments
+                            )
                             field_results[readable] = field_result
                         if not field_result.scan_complete:
                             scan_warning = scan_warning or field_result.scan_warning
@@ -689,7 +824,12 @@ class SkillScanner:
                 listing = parse_listing(text, p.suffix)
             except ListingError as e:
                 broken = f"malformed MCP tool listing: {e}"
-        result = self.scan_text(text, name=p.name, listing=listing)
+        result = self.scan_text(
+            text,
+            name=p.name,
+            listing=listing,
+            _reads_comments=p.suffix.lower() in _MARKDOWN_EXTENSIONS or _is_agent_rule_file(p),
+        )
         if broken:
             # The text rules still ran, so their findings stay with the file, but a listing
             # that cannot be read is never reported as SAFE.
@@ -863,4 +1003,5 @@ class SkillScanner:
 
     def _log(self, msg: str) -> None:
         if self.verbose:
-            print(msg, file=sys.stderr)
+            # Progress lines name the files being scanned, so they are escaped like a report.
+            print(_escape_control_characters(msg), file=sys.stderr)

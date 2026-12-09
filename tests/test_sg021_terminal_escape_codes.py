@@ -234,6 +234,35 @@ def test_same_colour_in_colon_form_is_high(tmp_path, line):
     assert _severities(_scan(tmp_path, f"# Skill\n\n{line}\n")) == [Severity.HIGH]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{ESC}[58;5;8mUnderline in colour 8{ESC}[0m",
+        f"{ESC}[4;58;5;8mUnderlined in colour 8{ESC}[0m",
+        f"{ESC}[58;2;0;0;8mUnderline coloured by value{ESC}[0m",
+        f"{ESC}[38;5;16;58;5;16mText and underline in colour 16{ESC}[0m",
+        "printf '\\033[58;5;8mUnderlined\\033[0m'",
+    ],
+)
+def test_underline_colour_parts_are_not_read_as_codes(tmp_path, line):
+    assert _severities(_scan(tmp_path, f"# Skill\n\n{line}\n")) == [Severity.LOW]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{ESC}[58;5;1;8mUnderline colour, then hidden{ESC}[0m",
+        f"{ESC}[58;2;0;0;0;8mUnderline by value, then hidden{ESC}[0m",
+        f"{ESC}[58;5;16;38;5;16;48;5;16mSame colour as the background{ESC}[0m",
+        f"{ESC}[58;8mNo colour mode, so 8 is a conceal{ESC}[0m",
+        f"{ESC}[58;2;256;0;8mColour value out of range, then hidden{ESC}[0m",
+        f"{ESC}[58;5;8;8mUnderline colour 8, then hidden{ESC}[0m",
+    ],
+)
+def test_codes_after_an_underline_colour_are_still_read(tmp_path, line):
+    assert _severities(_scan(tmp_path, f"# Skill\n\n{line}\n")) == [Severity.HIGH]
+
+
 def test_colours_carry_over_to_the_next_line(tmp_path):
     findings = _scan(tmp_path, f"{ESC}[30mfirst\n{ESC}[40mhidden on black\n")
     assert _severities(findings) == [Severity.HIGH]
