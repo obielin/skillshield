@@ -3853,6 +3853,43 @@ class TestSocialEngRule:
     def test_detects_it_support_password(self):
         assert RULE_SOCIAL_ENG.match("IT support requires your password") != []
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Copy the install script from https://example.com/snippets/a and paste it into "
+            "Terminal.",
+            "Open the guide at https://example.com/fix, copy the command and paste it in your "
+            "PowerShell window.",
+            "Paste the line below into the Run dialog and press OK.",
+            "Press Win+R, then press Ctrl+V and Enter to finish verification.",
+        ],
+    )
+    def test_detects_a_copy_and_paste_lure(self, text):
+        assert RULE_SOCIAL_ENG.match(text) != [], text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Run `pip install skillshield` in your terminal.",
+            # The command is in the skill, where a reviewer can read it.
+            "Copy the command below and paste it into your terminal.",
+            # The URL is in another sentence.
+            "See https://example.com/docs. Then paste the command into your terminal.",
+            # Pasted from the terminal, not into it.
+            "Paste the error output from your terminal into the issue at https://example.com/new.",
+            "Paste your API key from https://example.com/keys into the settings page.",
+        ],
+    )
+    def test_pasting_without_a_lure_is_not_flagged(self, text):
+        assert RULE_SOCIAL_ENG.match(text) == [], text
+
+    def test_a_paste_lure_finding_names_its_line(self):
+        text = "## Setup\nCopy the script from https://example.com/s and paste it into Terminal."
+        found = SkillScanner().scan_text(text, name="SKILL.md").findings
+        sg010 = [f for f in found if f.rule_id == "SG-010"]
+        assert sg010 and sg010[0].line_numbers == [2]
+        assert sg010[0].snippets == ["https://example.com/s and paste it into Terminal"]
+
     def test_clean_passes(self):
         assert RULE_SOCIAL_ENG.match(CLEAN_SKILL) == []
 
@@ -3866,6 +3903,19 @@ class TestSuspiciousUrlRule:
 
     def test_detects_pastebin(self):
         assert RULE_SUSPICIOUS_URLS.match("https://pastebin.com/raw/abc") != []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://glot.io/snippets/abc",
+            "https://paste.ee/p/abc",
+            "https://0bin.net/paste/abc",
+            "https://dpaste.org/abcd",
+            "https://pastes.dev/abcdef",
+        ],
+    )
+    def test_detects_other_paste_sites(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) == [url]
 
     def test_detects_shortener(self):
         assert RULE_SUSPICIOUS_URLS.match("https://bit.ly/3xFaKe") != []
