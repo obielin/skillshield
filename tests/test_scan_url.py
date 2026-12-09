@@ -227,11 +227,11 @@ def test_defensive_limits_stop_scan(monkeypatch, patch_urlopen, kind):
     assert code == 2 and "Error:" in out
 
 
-def _zip_with_link(extra=None):
+def _zip_with_link(extra=None, link="AGENTS.md"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("repo-main/skills/clean/SKILL.md", b"# clean\n")
-        info = zipfile.ZipInfo("repo-main/AGENTS.md")
+        info = zipfile.ZipInfo(f"repo-main/{link}")
         info.external_attr = (0o120000 << 16) | 0o777
         zf.writestr(info, b"CLAUDE.md")
         for name, content in (extra or {}).items():
@@ -247,6 +247,16 @@ def test_symlink_is_skipped_and_reported(monkeypatch, patch_urlopen, capsys):
     assert "Error:" not in out
     err = capsys.readouterr().err
     assert "skipped 1 symbolic link(s)" in err and "AGENTS.md" in err
+
+
+def test_symlink_note_shows_control_characters_escaped(monkeypatch, patch_urlopen, capsys):
+    # The link name comes from the repository, so printing the note runs no terminal code.
+    with patch_urlopen(_zip_with_link(link="notes\x1b[2J.md")):
+        code, _ = run_cli(monkeypatch, "scan", "https://github.com/owner/repo")
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert "notes\\x1b[2J.md" in err
 
 
 def test_symlink_is_never_created(patch_urlopen):

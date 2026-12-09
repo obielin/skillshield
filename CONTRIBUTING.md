@@ -94,6 +94,7 @@ Rules live in `src/skillshield/rules.py`. Each rule is a `Rule` with these field
 | `pattern` or `check_fn` | A compiled regex, or a function that returns the matched snippets. Use `check_fn` when a regex alone would give too many false positives. |
 | `tags` | Lower-case tags, including any OWASP IDs (for example `owasp-asi01`). |
 | `severity_fn` | Optional. When a rule's findings are not all as severe as the rule, a function that takes the text and returns the severity of what matched in it, never above `severity`. SG-021 uses it to report colour codes as LOW. |
+| `listing_severity_fn` | Optional. The same for a rule with `listing_fn`: a function that takes the parsed listing and returns the severity of its findings, never above `severity`. SG-108 uses it to report an optional parameter as MEDIUM and a required one as HIGH. |
 | `line_fn` | Optional. When a `check_fn` shows its matches differently from how they are written (with control characters escaped, say), a function that takes the text and returns the lines of the matches. |
 
 Add the new rule to `ALL_RULES` at the bottom of the file, and add it to the rules table in the README.
