@@ -112,6 +112,8 @@ def _scan_paths(
     results: list[SkillScanResult] = []
     missing: list[str] = []
     skipped: list[tuple[Path, str]] = []
+    walk_error_displays: list[str] = []
+    reported_walk_errors: set[Path] = set()
     scanned: set[tuple[Path, bool]] = set()
     for raw in paths:
         p = Path(raw)
@@ -122,7 +124,26 @@ def _scan_paths(
         key = _normalised(p)
         directory = key.is_dir()
         if directory:
-            all_files = sorted(f for f in key.rglob("*") if f.is_file())
+            # Path.rglob() can suppress traversal errors, including permission
+            # errors on Python 3.10. Keep those failures visible to the Action.
+            walk_errors: list[tuple[Path, OSError]] = []
+
+            def record_walk_error(error: OSError) -> None:
+                error_path = Path(error.filename) if error.filename else key
+                if not error_path.is_absolute():
+                    error_path = key / error_path
+                walk_errors.append((error_path, error))
+
+            all_files: list[Path] = []
+            for root, _directories, filenames in os.walk(
+                key,
+                topdown=True,
+                onerror=record_walk_error,
+            ):
+                all_files.extend(
+                    path for path in (Path(root, name) for name in filenames) if path.is_file()
+                )
+            all_files.sort()
             keys = {f: _scan_identity(f) for f in all_files}
             displays = {f: _display_path(p / f.relative_to(key), workspace) for f in all_files}
             files = [f for f in all_files if keys[f] not in scanned and _is_scanned(f, key)]
@@ -134,6 +155,29 @@ def _scan_paths(
                 for f in all_files
                 if keys[f] not in selected and keys[f] not in scanned
             )
+
+            for error_path, error in walk_errors:
+                identity = _normalised(error_path)
+                if identity in reported_walk_errors:
+                    continue
+                reported_walk_errors.add(identity)
+                try:
+                    relative = error_path.relative_to(key)
+                except ValueError:
+                    display_path = error_path
+                else:
+                    display_path = p / relative
+                display = _display_path(display_path, workspace)
+                results.append(
+                    SkillScanResult(
+                        skill_name=display,
+                        findings=[],
+                        risk_score=0.0,
+                        risk_level="ERROR",
+                        error=str(error),
+                    )
+                )
+                walk_error_displays.append(display)
         elif key.is_file():
             files = [] if _scan_identity(p) in scanned else [p]
         else:
@@ -146,11 +190,9 @@ def _scan_paths(
             display = p / f.relative_to(key) if directory else f
             result.skill_name = _display_path(display, workspace)
             results.append(result)
-    return (
-        results,
-        missing,
-        list(dict.fromkeys(display for f, display in skipped if _scan_identity(f) not in scanned)),
-    )
+    unscanned = [display for f, display in skipped if _scan_identity(f) not in scanned]
+    unscanned.extend(walk_error_displays)
+    return results, missing, list(dict.fromkeys(unscanned))
 
 
 def scan_paths(
