@@ -1,0 +1,20 @@
+name: Dependency review
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Fails a pull request that adds a dependency with a known vulnerability of moderate
+      # severity or above. SkillShield has no runtime dependencies, so this guards the
+      # development tools and the GitHub Actions the workflows use.
+      - uses: actions/dependency-review-action@v4.9.0
+        with:
+          fail-on-severity: moderate
