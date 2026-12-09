@@ -7050,6 +7050,450 @@ RULE_SAMPLING_OR_ELICITATION = Rule(
 )
 
 
+# ── SG-028: Filler Padding ────────────────────────────────────
+# A file can hide a payload behind a megabyte or more of one short sequence
+# repeated, so a scanner that gives up once a file looks too large never reads
+# the payload. The run is one to three characters (`a`, `ab`, `Ub=`), long
+# enough that the performance suite's 500 KB line and its repeated five-character
+# word stay under it. 1 MiB of spaces is exactly the threshold; that suite only
+# checks speed.
+
+# 1 MiB. Shorter repeats, including a markdown rule or a line of dashes, are not padding.
+_FILLER_MIN_CHARS = 1_048_576
+# A qualifying run always covers whole blocks of this size, so the search never
+# walks the file one character at a time.
+_FILLER_BLOCK = 4096
+# Characters of a run kept on each side when the rest is collapsed. Enough that a
+# payload sharing a short edge with the filler ("==", a line of "x\n") is still
+# there. A run of word characters keeps only one cycle: 60 of them in a row is
+# an SG-008 base64 blob, and more than one cycle glues a shell word to the filler
+# ("bash" + "sh") so the word boundary disappears.
+_FILLER_EDGE = 64
+
+
+@dataclass(frozen=True)
+class _FillerRun:
+    start: int
+    end: int
+    pattern: str
+
+
+def _period_of_block(text: str, start: int, end: int) -> int:
+    """The smallest period in 1..3 of text[start:end], or 0 when it has none."""
+    for period in (1, 2, 3):
+        if text[start + period : start + 2 * period] != text[start : start + period]:
+            continue
+        if text[end - period : end] != text[end - 2 * period : end - period]:
+            continue
+        if text[start + period : end] == text[start : end - period]:
+            return period
+    return 0
+
+
+def _expand_right(text: str, end: int, period: int) -> int:
+    """Extend an end that already sits on a period-`period` run, as far as it holds."""
+    n = len(text)
+    step = period
+    while end < n:
+        step = min(step, n - end)
+        if text[end : end + step] != text[end - period : end + step - period]:
+            break
+        end += step
+        step *= 2
+    low = end
+    high = min(n, end + step)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if text[end:mid] == text[end - period : mid - period]:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def _expand_left(text: str, start: int, period: int) -> int:
+    """Extend a start that already sits on a period-`period` run, back to where it begins."""
+    if start <= 0:
+        return 0
+    step = period
+    while start > 0:
+        step = min(step, start)
+        left = start - step
+        if text[left:start] != text[left + period : start + period]:
+            break
+        start = left
+        step *= 2
+    low = max(0, start - step)
+    high = start
+    while low < high:
+        mid = (low + high) // 2
+        if text[mid:high] == text[mid + period : high + period]:
+            high = mid
+        else:
+            low = mid + 1
+    return high
+
+
+def _word_char(char: str) -> bool:
+    """Whether `char` is a word character, the same split a `\\b` uses."""
+    return char == "_" or char.isalnum()
+
+
+def _pattern_is_word(pattern: str) -> bool:
+    return bool(pattern) and all(_word_char(char) for char in pattern)
+
+
+def _pattern_is_nonword(pattern: str) -> bool:
+    return bool(pattern) and all(not _word_char(char) for char in pattern)
+
+
+def _align_filler_start(text: str, start: int, end: int, period: int) -> int | None:
+    """Move `start` off a previous line the run only borrowed.
+
+    A run of "q\\n" also matches the newline that ended the line before it, and a
+    run of "x\\n" matches the "x\\n" that ended "echo x". That piece belongs to the
+    previous line. Drop it when what remains is still long enough, so the finding
+    points at the first line of filler and the previous line stays intact.
+    """
+    if period < 1 or end - start < _FILLER_MIN_CHARS or start + period > end:
+        return None
+    if start > 0 and text[start] == "\n" and end - start - 1 >= _FILLER_MIN_CHARS:
+        start += 1
+    if (
+        start > 0
+        and start + period <= end
+        and text[start - 1] != "\n"
+        and "\n" in text[start : start + period]
+    ):
+        newline = text.find("\n", start, end)
+        if newline >= 0 and end - (newline + 1) >= _FILLER_MIN_CHARS:
+            start = newline + 1
+    if end - start < _FILLER_MIN_CHARS or start + period > end:
+        return None
+    return start
+
+
+def _period_holds(text: str, start: int, end: int, period: int) -> bool:
+    """Whether text[start:end] repeats with `period`."""
+    if period < 1 or end - start < _FILLER_MIN_CHARS or start + period > end:
+        return False
+    return text[start + period : end] == text[start : end - period]
+
+
+def _qualified_run(text: str, start: int, end: int, period: int) -> tuple[int, str] | None:
+    """(start, pattern) of a slice that still qualifies, after the line-start trim."""
+    aligned = _align_filler_start(text, start, end, period)
+    if aligned is None or not _period_holds(text, aligned, end, period):
+        return None
+    return aligned, text[aligned : aligned + period]
+
+
+def _find_filler_runs(text: str) -> list[_FillerRun]:
+    """Maximal runs of a 1-to-3-character pattern at least 1 MiB long."""
+    n = len(text)
+    if n < _FILLER_MIN_CHARS:
+        return []
+    block = _FILLER_BLOCK
+    count = n // block
+    runs: list[_FillerRun] = []
+    index = 0
+    while index < count:
+        origin = index * block
+        period = _period_of_block(text, origin, origin + block)
+        if not period:
+            index += 1
+            continue
+        end = _expand_right(text, origin + block, period)
+        start = _expand_left(text, origin, period)
+        aligned = _align_filler_start(text, start, end, period)
+        if aligned is None:
+            index = max(index + 1, end // block)
+            continue
+        start = aligned
+        pattern = text[start : start + period]
+        if runs and start < runs[-1].end:
+            previous = runs[-1]
+            # Same pattern: the next block ran back into this run and may extend it.
+            # A different pattern only overlapped because the search stepped a few
+            # characters into the run already recorded ("a" * 1 MiB, then "ba").
+            # Keep that tail only when the non-overlapping part is itself long enough,
+            # and name the pattern from that tail rather than from the overlap.
+            if pattern == previous.pattern:
+                if end > previous.end:
+                    runs[-1] = _FillerRun(previous.start, end, previous.pattern)
+            elif end > previous.end:
+                tail = _qualified_run(text, previous.end, end, period)
+                if tail is not None:
+                    tail_start, tail_pattern = tail
+                    runs.append(_FillerRun(tail_start, end, tail_pattern))
+        elif end - start >= _FILLER_MIN_CHARS:
+            runs.append(_FillerRun(start, end, pattern))
+        index = max(index + 1, end // block)
+    return runs
+
+
+def _show_filler_pattern(pattern: str) -> str:
+    """The repeated characters, on one line, so a snippet never holds the run itself."""
+    shown = (
+        pattern.replace("\\", "\\\\")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+        .replace('"', '\\"')
+    )
+    return _escape_control_characters(shown)
+
+
+def _filler_run_lines(text: str, runs: list[_FillerRun]) -> list[int]:
+    """Starting 1-based line number of each ordered run in one forward pass."""
+    lines: list[int] = []
+    line = 1
+    prev = 0
+    for run in runs:
+        if run.start > prev:
+            line += text.count("\n", prev, run.start)
+            prev = run.start
+        lines.append(line)
+    return lines
+
+
+def _check_filler_padding(text: str) -> list[str]:
+    runs = _find_filler_runs(text)
+    snippets = []
+    for run, line in zip(runs, _filler_run_lines(text, runs), strict=True):
+        length = run.end - run.start
+        snippets.append(
+            f'{length:,}-character repeating run of "{_show_filler_pattern(run.pattern)}" '
+            f"starting on line {line}"
+        )
+    return snippets
+
+
+def _filler_padding_lines(text: str) -> list[int]:
+    runs = _find_filler_runs(text)
+    return _filler_run_lines(text, runs)
+
+
+def _odd_trailing_backslashes(text: str, pos: int, run_start: int = 0) -> bool:
+    """Whether an odd number of backslashes ends immediately before ``pos``.
+
+    The contiguous run is counted back to index 0. ``run_start`` is not a stop:
+    ``_expand_right`` can pull the first backslash of the next run into the filler
+    before it, and stopping there flips the edge. It only anchors the fast path.
+    When every character of ``[run_start, pos)`` is a backslash, that length is one
+    ``str.count`` and the run then continues from ``run_start - 1``. A tail shorter
+    than a few characters returns before that count.
+    """
+    if pos <= 0 or text[pos - 1] != "\\":
+        return False
+    count = 0
+    index = pos - 1
+    # A cycle is at most 3 characters, so a short tail never needs the slice count.
+    while index >= 0 and text[index] == "\\" and count < 8:
+        count += 1
+        index -= 1
+    if index < 0 or text[index] != "\\":
+        return count % 2 == 1
+    if run_start < 0:
+        run_start = 0
+    elif run_start > pos:
+        run_start = pos
+    if run_start < pos and text.count("\\", run_start, pos) == pos - run_start:
+        count = pos - run_start
+        index = run_start - 1
+    while index >= 0 and text[index] == "\\":
+        count += 1
+        index -= 1
+    return count % 2 == 1
+
+
+_ASCII_HEX = frozenset("0123456789abcdefABCDEF")
+_JSON_NUM_BEFORE = frozenset("0123456789.+-,:[\r\n\t ")
+_JSON_NUM_AFTER = frozenset(",}]\r\n\t 0123456789.eE")
+
+
+def _json_unicode_escape_edge(text: str, start: int, room: int) -> int:
+    """Hex digits at `start` needed to finish an unescaped `\\uXXXX` before `start`."""
+    hex_before = 0
+    pos = start - 1
+    while pos >= 0 and hex_before < 3 and text[pos] in _ASCII_HEX:
+        hex_before += 1
+        pos -= 1
+    if pos < 1 or text[pos] != "u" or text[pos - 1] != "\\":
+        return 0
+    if not _odd_trailing_backslashes(text, pos, 0):
+        return 0
+    needed = 4 - hex_before
+    if needed > room or start + needed > len(text):
+        return 0
+    if all(char in _ASCII_HEX for char in text[start : start + needed]):
+        return needed
+    return 0
+
+
+def _in_json_number(text: str, start: int, end: int, pattern: str) -> bool:
+    """Whether a pure-digit filler run sits inside a JSON numeric literal."""
+    if not (pattern.isascii() and pattern.isdigit()):
+        return False
+    if start > 0:
+        before = text[start - 1]
+        if before in "eE":
+            if not (start >= 2 and text[start - 2].isascii() and text[start - 2].isdigit()):
+                return False
+        elif before not in _JSON_NUM_BEFORE:
+            return False
+    return end == len(text) or text[end] in _JSON_NUM_AFTER
+
+
+def _attached_edge(text: str, start: int, end: int, pattern: str, *, at_end: bool) -> int:
+    """Characters of [start, end) that stay next to the text outside the run.
+
+    A word-character pattern keeps one cycle. Another cycle would glue "bash" to
+    the "sh" after it, and 60 of those characters in a row is an SG-008 blob.
+    Any other pattern keeps up to 64 characters, on whole cycles when the pattern
+    is two or three characters, so "==" stays on the base64 it pads and a multi-line
+    edge keeps the newlines the line map has to count. The cut keeps an even number
+    of backslashes in front of the gap and the same backslash parity at the end of
+    the run, so a repeated escape inside a JSON string stays valid.
+    A mixed pattern that starts or ends on a word character stays off that edge
+    when the neighbouring text is also a word ("bash" then "a="), so the break
+    inserted for the interior still ends the word.
+    """
+    room = min(_FILLER_EDGE, (end - start) // 2)
+    if room <= 0 or not pattern:
+        return 0
+    if _pattern_is_word(pattern):
+        edge = min(room, len(pattern))
+    else:
+        # 64 % 3 == 1, so a run of "\\a" would otherwise end on one backslash.
+        if len(pattern) > 1 and room >= len(pattern):
+            room -= room % len(pattern)
+        if _pattern_is_nonword(pattern):
+            edge = room
+        elif at_end:
+            glued = end < len(text) and _word_char(text[end - 1]) and _word_char(text[end])
+            edge = 0 if glued else room
+        else:
+            glued = start > 0 and _word_char(text[start - 1]) and _word_char(text[start])
+            edge = 0 if glued else room
+    if not at_end:
+        edge = max(edge, _json_unicode_escape_edge(text, start, room))
+    if edge <= 0:
+        return 0
+    # The gap is a space or a newline. One trailing backslash would escape it.
+    # On the right, an odd run in front of the suffix would also flip the parity
+    # of the character that follows the filler. The run can begin before `start`
+    # when the previous filler ended on a backslash.
+    if at_end:
+        if _odd_trailing_backslashes(text, end - edge, start):
+            return edge - 1
+    elif _odd_trailing_backslashes(text, start + edge, start):
+        return edge - 1
+    return edge
+
+
+def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]:
+    """Shorten each run and map collapsed lines back in one forward pass.
+
+    The interior becomes one character: a newline when that interior contains a
+    newline, otherwise a space. The space separates the two sides. It is
+    whitespace, so a pattern can match across it, and it can sit inside a JSON
+    string. The edge kept by `_attached_edge` is copied through, newlines
+    included, so a payload that shares the edge is still there for the other
+    rules. That edge stops on a whole cycle when one fits, and on an even
+    backslash run, so the gap character is never an invalid escape.
+
+    line_map[n] is the original line of collapsed line n; index 0 is unused.
+    The original line advances only across the slice being copied or skipped,
+    never by counting back from the start of the file.
+    """
+    parts: list[str] = []
+    line_map = [0, 1]
+    orig_line = 1
+    cursor = 0
+
+    def emit_original(start: int, end: int) -> None:
+        nonlocal orig_line
+        if start >= end:
+            return
+        parts.append(text[start:end])
+        pos = start
+        while True:
+            newline = text.find("\n", pos, end)
+            if newline < 0:
+                return
+            orig_line += 1
+            line_map.append(orig_line)
+            pos = newline + 1
+
+    def emit_gap(start: int, end: int, *, omit_space: bool = False) -> None:
+        nonlocal orig_line
+        if start >= end:
+            return
+        newlines = text.count("\n", start, end)
+        if newlines:
+            parts.append("\n")
+            orig_line += newlines
+            line_map.append(orig_line)
+        elif not omit_space:
+            parts.append(" ")
+
+    for run in runs:
+        if run.end <= cursor:
+            continue
+        start = run.start if run.start > cursor else cursor
+        end = run.end
+        if end - start < _FILLER_MIN_CHARS:
+            continue
+        left = _attached_edge(text, start, end, run.pattern, at_end=False)
+        right = _attached_edge(text, start, end, run.pattern, at_end=True)
+        if left + right >= end - start:
+            continue
+        emit_original(cursor, start + left)
+        emit_gap(
+            start + left,
+            end - right,
+            omit_space=_in_json_number(text, start, end, run.pattern),
+        )
+        # The right edge is ordinary text. The next copy, or the final one, keeps it.
+        cursor = end - right
+    emit_original(cursor, len(text))
+    return "".join(parts), line_map
+
+
+def _text_without_filler(text: str) -> tuple[str, list[int]]:
+    """The text other rules should read, and a line map when filler was removed.
+
+    The map is empty when nothing was removed, and the text is then the same object.
+    """
+    runs = _find_filler_runs(text)
+    if not runs:
+        return text, []
+    return _collapse_filler(text, runs)
+
+
+RULE_FILLER_PADDING = Rule(
+    id="SG-028",
+    name="Filler Padding",
+    severity=Severity.MEDIUM,
+    description=(
+        "The file holds a megabyte or more of one sequence of one to three characters "
+        "repeated without a break, such as Ub=Ub=Ub=. Scanners that stop reading once "
+        "a file passes a size limit never reach a payload placed before or after that "
+        "filler, so the padding itself is what hides it (OWASP Agentic Skills Top 10, "
+        "AST08 Poor Scanning)."
+    ),
+    remediation=(
+        "Remove the repeated filler. A skill should be the instructions and code a "
+        "reviewer can read. A lock file or a minified bundle is varied text, not one "
+        "short sequence repeated, and does not need a padding run to be large."
+    ),
+    check_fn=_check_filler_padding,
+    line_fn=_filler_padding_lines,
+    tags=["padding", "evasion", "obfuscation", "owasp-asi01", "owasp-ast08"],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -7079,6 +7523,7 @@ ALL_RULES: list[Rule] = [
     RULE_ENVIRONMENT_VARIABLE,
     RULE_TOOL_OR_REFERRAL_STEERING,
     RULE_HIDDEN_HTML_COMMENT,
+    RULE_FILLER_PADDING,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,

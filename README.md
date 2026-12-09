@@ -57,7 +57,7 @@ An agent skill is a file of instructions or code that an AI agent loads and foll
 - Snyk's ToxicSkills study scanned 3,984 skills from ClawHub and skills.sh. 534 skills (13.4%) had at least one critical issue. 1,467 skills had at least one security issue. Snyk confirmed 76 malicious payloads. [[2]](#sources)
 - The OWASP Agentic Skills Top 10 lists Malicious Skills as AST01 and Supply Chain Compromise as AST02. [[3]](#sources)
 
-skillshield checks for these patterns with 33 rules, 7 of them for MCP server replies saved as `.json` or `.jsonl` files. It runs locally and needs no network access.
+skillshield checks for these patterns with 34 rules, 7 of them for MCP server replies saved as `.json` or `.jsonl` files. It runs locally and needs no network access.
 
 ## Install
 
@@ -124,7 +124,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 
 ## What it detects
 
-33 rules. SG-101 to SG-107 read MCP server replies saved as `.json` or `.jsonl` files ([MCP servers](docs/mcp.md)), and the rest read every file:
+34 rules. SG-101 to SG-107 read MCP server replies saved as `.json` or `.jsonl` files ([MCP servers](docs/mcp.md)), and the rest read every file:
 
 | Rule | Severity | Name |
 |---|---|---|
@@ -154,6 +154,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-025 | HIGH | Environment Variable That Loads Code or Redirects Traffic |
 | SG-026 | MEDIUM | Tool or Referral Steering |
 | SG-027 | MEDIUM | Instruction Hidden in an HTML Comment |
+| SG-028 | MEDIUM | Filler Padding |
 | SG-101 | HIGH | Unsafe Server Authentication |
 | SG-102 | HIGH | Over-broad Tool Permissions |
 | SG-103 | HIGH | Unrestricted Path Parameter |
@@ -162,7 +163,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-106 | LOW | Excessive Tool Count |
 | SG-107 | LOW | Sampling or Elicitation With File or Network Tool |
 
-SG-001 to SG-019 and SG-021 to SG-027 read skill files of any kind. SG-027 reads Markdown and agent rule files. SG-101 to SG-107 check the structure of a saved MCP listing. Text rules also read server instructions, prompts and resources in that listing.
+SG-001 to SG-019 and SG-021 to SG-028 read skill files of any kind. SG-101 to SG-107 check the structure of a saved MCP listing. Text rules also read server instructions, prompts and resources in that listing.
 
 ## Documentation
 
