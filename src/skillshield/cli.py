@@ -400,8 +400,11 @@ def cmd_scan(args) -> int:
             with fetch_github(target) as dl:
                 source = f"{target}{' (commit ' + dl.commit + ')' if dl.commit else ''}"
                 if dl.skipped_links:
-                    # On stderr, so JSON and SARIF on stdout stay valid.
-                    shown = ", ".join(dl.skipped_links[:10])
+                    from skillshield.rules import _escape_control_characters as escaped
+
+                    # On stderr, so JSON and SARIF on stdout stay valid. Link names come from
+                    # the repository, so control characters in them are shown escaped.
+                    shown = ", ".join(escaped(link) for link in dl.skipped_links[:10])
                     more = len(dl.skipped_links) - 10
                     sys.stderr.write(
                         f"Note: skipped {len(dl.skipped_links)} symbolic link(s) in the "
