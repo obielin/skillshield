@@ -6253,13 +6253,49 @@ def _filler_padding_lines(text: str) -> list[int]:
     return [_filler_line(text, run.start) for run in _find_filler_runs(text)]
 
 
+def _odd_trailing_backslashes(text: str, pos: int, run_start: int = 0) -> bool:
+    """Whether an odd number of backslashes ends immediately before ``pos``.
+
+    The contiguous run is counted back to index 0. ``run_start`` is not a stop:
+    ``_expand_right`` can pull the first backslash of the next run into the filler
+    before it, and stopping there flips the edge. It only anchors the fast path.
+    When every character of ``[run_start, pos)`` is a backslash, that length is one
+    ``str.count`` and the run then continues from ``run_start - 1``. A tail shorter
+    than a few characters returns before that count.
+    """
+    if pos <= 0 or text[pos - 1] != "\\":
+        return False
+    count = 0
+    index = pos - 1
+    # A cycle is at most 3 characters, so a short tail never needs the slice count.
+    while index >= 0 and text[index] == "\\" and count < 8:
+        count += 1
+        index -= 1
+    if index < 0 or text[index] != "\\":
+        return count % 2 == 1
+    if run_start < 0:
+        run_start = 0
+    elif run_start > pos:
+        run_start = pos
+    if run_start < pos and text.count("\\", run_start, pos) == pos - run_start:
+        count = pos - run_start
+        index = run_start - 1
+    while index >= 0 and text[index] == "\\":
+        count += 1
+        index -= 1
+    return count % 2 == 1
+
+
 def _attached_edge(text: str, start: int, end: int, pattern: str, *, at_end: bool) -> int:
     """Characters of [start, end) that stay next to the text outside the run.
 
     A word-character pattern keeps one cycle. Another cycle would glue "bash" to
     the "sh" after it, and 60 of those characters in a row is an SG-008 blob.
-    Any other pattern keeps up to 64 characters, so "==" stays on the base64 it
-    pads and a multi-line edge keeps the newlines the line map has to count.
+    Any other pattern keeps up to 64 characters, on whole cycles when the pattern
+    is two or three characters, so "==" stays on the base64 it pads and a multi-line
+    edge keeps the newlines the line map has to count. The cut keeps an even number
+    of backslashes in front of the gap and the same backslash parity at the end of
+    the run, so a repeated escape inside a JSON string stays valid.
     A mixed pattern that starts or ends on a word character stays off that edge
     when the neighbouring text is also a word ("bash" then "a="), so the break
     inserted for the interior still ends the word.
@@ -6268,14 +6304,31 @@ def _attached_edge(text: str, start: int, end: int, pattern: str, *, at_end: boo
     if room <= 0 or not pattern:
         return 0
     if _pattern_is_word(pattern):
-        return min(room, len(pattern))
-    if _pattern_is_nonword(pattern):
-        return room
-    if at_end:
-        glued = end < len(text) and _word_char(text[end - 1]) and _word_char(text[end])
+        edge = min(room, len(pattern))
     else:
-        glued = start > 0 and _word_char(text[start - 1]) and _word_char(text[start])
-    return 0 if glued else room
+        # 64 % 3 == 1, so a run of "\\a" would otherwise end on one backslash.
+        if len(pattern) > 1 and room >= len(pattern):
+            room -= room % len(pattern)
+        if _pattern_is_nonword(pattern):
+            edge = room
+        elif at_end:
+            glued = end < len(text) and _word_char(text[end - 1]) and _word_char(text[end])
+            edge = 0 if glued else room
+        else:
+            glued = start > 0 and _word_char(text[start - 1]) and _word_char(text[start])
+            edge = 0 if glued else room
+    if edge <= 0:
+        return 0
+    # The gap is a space or a newline. One trailing backslash would escape it.
+    # On the right, an odd run in front of the suffix would also flip the parity
+    # of the character that follows the filler. The run can begin before `start`
+    # when the previous filler ended on a backslash.
+    if at_end:
+        if _odd_trailing_backslashes(text, end - edge, start):
+            return edge - 1
+    elif _odd_trailing_backslashes(text, start + edge, start):
+        return edge - 1
+    return edge
 
 
 def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]:
@@ -6286,7 +6339,8 @@ def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]
     whitespace, so a pattern can match across it, and it can sit inside a JSON
     string. The edge kept by `_attached_edge` is copied through, newlines
     included, so a payload that shares the edge is still there for the other
-    rules.
+    rules. That edge stops on a whole cycle when one fits, and on an even
+    backslash run, so the gap character is never an invalid escape.
 
     line_map[n] is the original line of collapsed line n; index 0 is unused.
     The original line advances only across the slice being copied or skipped,

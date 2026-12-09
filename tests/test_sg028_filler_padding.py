@@ -1,10 +1,17 @@
 """Tests for SG-028, Filler Padding (#243)."""
 
 import base64
+import json
 import time
 
 from skillshield import Severity, SkillScanner
-from skillshield.rules import ALL_RULES, RULE_FILLER_PADDING, RULE_RUG_PULL, _text_without_filler
+from skillshield.rules import (
+    ALL_RULES,
+    RULE_FILLER_PADDING,
+    RULE_RUG_PULL,
+    RULE_UNPINNED_PACKAGE_RUNNER,
+    _text_without_filler,
+)
 
 # 1 MiB. tests/test_performance.py uses this many spaces and only checks speed.
 _MIN = 1024 * 1024
@@ -295,6 +302,99 @@ def test_unpinned_runner_survives_a_filler_string():
     assert by_id["SG-022"].snippets == ['"args": ["-y", "some-pkg"]']
     assert by_id["SG-022"].line_numbers == [1]
     assert by_id["SG-028"].line_numbers == [1]
+
+
+def _mcp_with_padding(padding: str) -> str:
+    """A one-line MCP config whose padding value is a repeated sequence."""
+    return (
+        '{"mcpServers":{"x":{"command":"npx","args":["-y","some-pkg"]}},'
+        '"padding":"' + padding + '"}'
+    )
+
+
+def _assert_padding_stays_json(text: str, padding: str) -> None:
+    """The collapsed document still parses, and SG-022 still sees the server."""
+    collapsed, line_map = _text_without_filler(text)
+    assert line_map
+    assert json.loads(collapsed)["padding"] == padding
+    by_id = _ids(text)
+    assert by_id["SG-022"].snippets == ['"args":["-y","some-pkg"]']
+    assert by_id["SG-022"].line_numbers == [1]
+    assert by_id["SG-028"].line_numbers == [1]
+    only = SkillScanner(rules=[RULE_UNPINNED_PACKAGE_RUNNER]).scan_text(text)
+    assert [finding.rule_id for finding in only.findings] == ["SG-022"]
+    assert only.findings[0].snippets == ['"args":["-y","some-pkg"]']
+
+
+def test_backslash_cycle_in_a_json_string_stays_valid():
+    """A repeating \\\\a run keeps whole cycles, so the collapsed JSON still parses.
+
+    64 % 3 == 1, so a 64-character edge would end on one backslash and the gap
+    would be an invalid escape. SG-022 reads that JSON.
+    """
+    padding = "\\\\a" * 349_526
+    assert len(padding) >= _MIN
+    # 21 cycles is 63 characters, the longest multiple of 3 that fits in the edge.
+    kept = "\\a" * 21
+    _assert_padding_stays_json(_mcp_with_padding(padding), kept + " " + kept)
+
+
+def test_escaped_backslash_run_in_a_json_string_stays_valid():
+    """A megabyte of backslashes is an even run, and both edges stay even."""
+    padding = "\\" * 1_048_576
+    assert len(padding) >= _MIN
+    kept = "\\" * 32
+    _assert_padding_stays_json(_mcp_with_padding(padding), kept + " " + kept)
+
+
+def test_escaped_quote_run_in_a_json_string_stays_valid():
+    """A repeating backslash-quote stays escaped after the filler is collapsed.
+
+    The quote that opens the value is the same two-character cycle, so the run
+    starts on it. Sixty-four characters of that cycle end on a backslash, and
+    that one character is given up so the gap stays a space.
+    """
+    padding = r"\"" * 524_288
+    assert len(padding) >= _MIN
+    _assert_padding_stays_json(_mcp_with_padding(padding), '"' * 31 + " " + '"' * 32)
+
+
+def test_odd_backslash_run_keeps_the_escape_after_it():
+    """An odd run of backslashes still escapes the character that follows it.
+
+    The kept suffix has to stay odd. An even suffix would turn the escaped n
+    into a literal n and leave the newline out of the value.
+    """
+    padding = "\\" * 1_048_577 + "n"
+    assert len(padding) > _MIN
+    kept = "\\" * 32 + " " + "\\" * 31 + "\n"
+    _assert_padding_stays_json(_mcp_with_padding(padding), kept)
+
+
+def test_backslash_run_after_an_escaped_n_run_stays_valid():
+    """A \\n run that ends on a backslash must not flip the next run's parity.
+
+    The right-hand expansion takes the first backslash of the following run, so
+    that run starts one character into a contiguous backslash sequence. Counting
+    only from the run start makes the kept suffix odd, which escapes the closing
+    quote. The document then does not parse, and SG-022 sees no server.
+    """
+    padding = r"\n" * 600_000 + "\\" * 1_048_580
+    assert len(padding) > _MIN
+    kept = "\n" * 32 + " " + "\n" * 31 + "\\" * 32 + " " + "\\" * 32
+    _assert_padding_stays_json(_mcp_with_padding(padding), kept)
+
+
+def test_odd_backslash_run_after_an_escaped_n_run_stays_escaped():
+    """The borrowed backslash still leaves an odd suffix odd.
+
+    The kept suffix has to escape the n that follows the run. An even suffix
+    would turn that into a literal n and leave the newline out of the value.
+    """
+    padding = r"\n" * 600_000 + "\\" * 1_048_581 + "n"
+    assert len(padding) > _MIN
+    kept = "\n" * 32 + " " + "\n" * 31 + "\\" * 32 + " " + "\\" * 31 + "\n"
+    _assert_padding_stays_json(_mcp_with_padding(padding), kept)
 
 
 def test_esc_filler_snippet_has_no_raw_control_character():
