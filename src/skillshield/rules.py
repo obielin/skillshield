@@ -5440,7 +5440,7 @@ RULE_UNSAFE_AUTH = Rule(
 )
 
 
-# ── SG-108: Unsafe agent card endpoint ────────────────────────
+# ── SG-109: Unsafe agent card endpoint ────────────────────────
 
 # An A2A agent card names the endpoints other agents send requests to. SG-101's
 # checks apply, at MEDIUM: a card is a discovery document, and a rule holds one
@@ -5473,12 +5473,13 @@ def _check_agent_card_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
 
 
 RULE_AGENT_CARD_AUTH = Rule(
-    id="SG-108",
+    id="SG-109",
     name="Unsafe Agent Card Endpoint",
     severity=Severity.MEDIUM,
     description=(
         "A saved A2A agent card serves its agent over HTTP to a host other than loopback, "
-        "declares no securitySchemes for a remote endpoint, or embeds a credential in them. "
+        "declares no securitySchemes for a remote endpoint, or writes a credential into its "
+        "securitySchemes. "
         "Other agents send their requests, and any booking or payment details in them, to "
         "that endpoint. The same checks as SG-101; this reads the saved card and does not "
         "contact the agent."

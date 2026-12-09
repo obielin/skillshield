@@ -52,16 +52,18 @@ agent does and where to reach it, and the agent that reads it takes in its descr
 skill descriptions the same way it takes in a tool description. A JSON file is read as an
 agent card when it is named `agent-card.json` (or `agent.json`, from earlier drafts of the
 spec) and has a `skills` list, or when it has a `name`, a `skills` list and one more card
-field such as `url`, `protocolVersion`, `capabilities` or `securitySchemes`.
+field such as `url`, `protocolVersion`, `capabilities` or `securitySchemes`. A file
+that also carries `tools`, `jsonrpc`, `serverInfo`, instructions, prompts or resources is
+read as an MCP listing instead, so none of its MCP text is skipped.
 
 The card's name, description and provider, and each skill's name, description, examples and
 tags, are decoded and read by the text rules. A finding names the place, for example
 `[agent card 'HotelBooker']` or `[agent card 'HotelBooker' skill 'book']`. Skills are not
 tools, so the tool rules (SG-101 to SG-107) do not read them.
 
-SG-108 (MEDIUM) applies SG-101's checks to the card's endpoints, its `url` and any interface
+SG-109 (MEDIUM) applies SG-101's checks to the card's endpoints, its `url` and any interface
 `url`: HTTP to a host other than loopback, no `securitySchemes` for a remote endpoint, or a
-credential written into them. Like SG-101, it reads the saved card and does not contact the
+credential written into `securitySchemes`. Like SG-101, it reads the saved card and does not contact the
 agent.
 
 For example, save this read-only documentation server to `docs-server.json`. Its schema

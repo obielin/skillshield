@@ -229,6 +229,9 @@ def _is_agent_card(data: dict[str, Any], card_name: bool) -> bool:
     """An agent card by its file name, or by a name, a skills list and one more card field."""
     if "tools" in data or "jsonrpc" in data or not isinstance(data.get("skills"), list):
         return False
+    # An MCP body (instructions, prompts, resources, messages) keeps its MCP surfaces.
+    if "serverInfo" in data or _has_mcp_body(data):
+        return False
     if card_name:
         return True
     return isinstance(data.get("name"), str) and any(key in data for key in _AGENT_CARD_KEYS)
