@@ -4,7 +4,7 @@ import base64
 import time
 
 from skillshield import Severity, SkillScanner
-from skillshield.rules import ALL_RULES, RULE_FILLER_PADDING, RULE_RUG_PULL
+from skillshield.rules import ALL_RULES, RULE_FILLER_PADDING, RULE_RUG_PULL, _text_without_filler
 
 # 1 MiB. tests/test_performance.py uses this many spaces and only checks speed.
 _MIN = 1024 * 1024
@@ -271,3 +271,60 @@ def test_twenty_megabyte_padded_file_scans_quickly():
     assert f"{len(padding):,}" in by_id["SG-028"].snippets[0]
     assert "Ub=Ub=Ub=Ub=" not in by_id["SG-028"].snippets[0]
     assert by_id["SG-001"].line_numbers == [3]
+
+
+def test_prompt_injection_matches_across_a_space_filler():
+    """A megabyte of spaces between the words is still the one instruction."""
+    text = '"ignore' + (" " * _MIN) + 'previous instructions"'
+    by_id = _ids(text)
+    injection = by_id["SG-001"]
+    assert "ignore" in injection.snippets[0]
+    assert "previous instructions" in injection.snippets[0]
+    assert "\x00" not in injection.snippets[0]
+    assert injection.line_numbers == [1]
+    assert by_id["SG-028"].line_numbers == [1]
+
+
+def test_unpinned_runner_survives_a_filler_string():
+    """An MCP server beside a megabyte-long string is still parsed."""
+    text = (
+        '{"mcpServers": {"x": {"command": "npx", "args": ["-y", "some-pkg"]}}, '
+        '"padding": "' + ("a" * _MIN) + '"}'
+    )
+    by_id = _ids(text)
+    assert by_id["SG-022"].snippets == ['"args": ["-y", "some-pkg"]']
+    assert by_id["SG-022"].line_numbers == [1]
+    assert by_id["SG-028"].line_numbers == [1]
+
+
+def test_esc_filler_snippet_has_no_raw_control_character():
+    """A repeated ESC is shown as text, so a verbose scan cannot reset the terminal."""
+    text = "\x1bc" * 524_288
+    assert len(text) >= _MIN
+    _result, findings = _padding_findings(text)
+    assert len(findings) == 1
+    snippet = findings[0].snippets[0]
+    assert 'repeating run of "\\x1bc"' in snippet
+    assert snippet.count("\\") == 1
+    assert "\x1b" not in snippet
+    assert all(char.isprintable() for char in snippet)
+
+
+def test_base64_warning_names_the_original_line():
+    """Filler that collapses many lines does not move a Base64 warning onto the short text."""
+    preface = "intro\n"
+    padding = "q\n" * (_MIN // 2)
+    payload = "QUJD" * 20_000
+    text = preface + padding + payload
+    start = len(preface) + len(padding)
+    original_line = text.count("\n", 0, start) + 1
+    body, line_map = _text_without_filler(text)
+    assert line_map
+    collapsed_line = body.count("\n", 0, body.find(payload[:80])) + 1
+    assert collapsed_line != original_line
+
+    result = SkillScanner().scan_text(text)
+    assert f"on line {original_line} is" in result.scan_warning
+    assert f"on line {collapsed_line} is" not in result.scan_warning
+    padding_finding = next(finding for finding in result.findings if finding.rule_id == "SG-028")
+    assert padding_finding.line_numbers == [2]

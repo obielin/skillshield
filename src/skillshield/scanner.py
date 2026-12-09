@@ -269,6 +269,17 @@ def _remap_lines(numbers: set[int] | list[int], line_map: list[int]) -> set[int]
     return mapped
 
 
+def _remap_line(number: int, line_map: list[int] | None) -> int:
+    """One collapsed-text line, put back onto the original file.
+
+    An empty map means the text was not collapsed, and the number is already the file's.
+    """
+    if not line_map:
+        return number
+    mapped = _remap_lines([number], line_map)
+    return min(mapped) if mapped else number
+
+
 def _find_all_line_numbers(text: str, snippets: list[str]) -> list[int]:
     """The lines of every snippet of a finding, once each, in order."""
     lines = text.splitlines()
@@ -315,13 +326,19 @@ class _Base64Budget:
 
 
 def _decode_base64_payloads(
-    text: str, budget: _Base64Budget | None = None, *, reuse_cached: bool = False
+    text: str,
+    budget: _Base64Budget | None = None,
+    *,
+    reuse_cached: bool = False,
+    line_map: list[int] | None = None,
 ) -> tuple[list[tuple[str, int]], str]:
     """Decode the Base64 runs in text that hold mostly printable UTF-8 text.
 
     Returns the decoded payloads with the line each one starts on, and a warning naming what was
     not decoded: a payload over the size limit, or the payloads after the total limit. The warning
-    is empty when every payload was read, so a skipped payload is never silent.
+    is empty when every payload was read, so a skipped payload is never silent. A line named in
+    the warning is read through `line_map` when filler was collapsed, so it points at the original
+    file. The line returned with a payload stays a line of `text`.
     """
     decoded_payloads: list[tuple[str, int]] = []
     skipped: list[str] = []
@@ -335,13 +352,16 @@ def _decode_base64_payloads(
     for match in _BASE64_RE.finditer(text):
         encoded = match.group(0)
         line_number = bisect_right(newline_positions, match.start()) + 1
+        # The warning names the original file. The line stored with a payload stays in this
+        # text; scan_text maps that one with the other findings.
+        warning_line = _remap_line(line_number, line_map)
 
         if len(encoded) > _MAX_BASE64_CHARS:
             # Only the first oversized payload is described, so the warning stays short however
             # many there are; the rest are counted.
             if not oversized:
                 skipped.append(
-                    f"a Base64 payload of {len(encoded):,} characters on line {line_number} is "
+                    f"a Base64 payload of {len(encoded):,} characters on line {warning_line} is "
                     f"over the {_MAX_BASE64_CHARS:,}-character limit and was not decoded"
                 )
             oversized += 1
@@ -357,7 +377,7 @@ def _decode_base64_payloads(
         # under the size limit cannot exhaust CPU time.
         if budget.total + len(encoded) > _MAX_TOTAL_BASE64_CHARS:
             skipped.append(
-                f"Base64 decoding stopped at line {line_number}, because the aggregate limit of "
+                f"Base64 decoding stopped at line {warning_line}, because the aggregate limit of "
                 f"{_MAX_TOTAL_BASE64_CHARS:,} characters was reached; later payloads were not "
                 "decoded"
             )
@@ -473,7 +493,9 @@ class SkillScanner:
         reuse_cached = _base64_budget is not None
         budget = _base64_budget if _base64_budget is not None else _Base64Budget()
         if any(rule.id == "SG-008" for rule in self.rules):
-            decoded, scan_warning = _decode_base64_payloads(body, budget, reuse_cached=reuse_cached)
+            decoded, scan_warning = _decode_base64_payloads(
+                body, budget, reuse_cached=reuse_cached, line_map=line_map
+            )
         else:
             decoded, scan_warning = [], ""
 

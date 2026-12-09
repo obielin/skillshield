@@ -6223,13 +6223,14 @@ def _find_filler_runs(text: str) -> list[_FillerRun]:
 
 def _show_filler_pattern(pattern: str) -> str:
     """The repeated characters, on one line, so a snippet never holds the run itself."""
-    return (
+    shown = (
         pattern.replace("\\", "\\\\")
         .replace("\r", "\\r")
         .replace("\n", "\\n")
         .replace("\t", "\\t")
         .replace('"', '\\"')
     )
+    return _escape_control_characters(shown)
 
 
 def _filler_line(text: str, offset: int) -> int:
@@ -6281,9 +6282,11 @@ def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]
     """Shorten each run and map collapsed lines back in one forward pass.
 
     The interior becomes one character: a newline when that interior contains a
-    newline, otherwise a NUL so the two sides are not glued into a new token.
-    The edge kept by `_attached_edge` is copied through, newlines included, so a
-    payload that shares the edge is still there for the other rules.
+    newline, otherwise a space. The space separates the two sides. It is
+    whitespace, so a pattern can match across it, and it can sit inside a JSON
+    string. The edge kept by `_attached_edge` is copied through, newlines
+    included, so a payload that shares the edge is still there for the other
+    rules.
 
     line_map[n] is the original line of collapsed line n; index 0 is unused.
     The original line advances only across the slice being copied or skipped,
@@ -6318,7 +6321,7 @@ def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]
             orig_line += newlines
             line_map.append(orig_line)
         else:
-            parts.append("\x00")
+            parts.append(" ")
 
     for run in runs:
         if run.end <= cursor:
