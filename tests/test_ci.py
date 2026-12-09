@@ -469,6 +469,27 @@ def test_job_summary_lists_flagged_files(tmp_path):
     assert "SG-001" in summary
 
 
+def test_job_summary_keeps_a_file_name_inside_its_cell():
+    # A file name comes from the scanned tree. Unescaped, a backtick ends the code span and a
+    # pipe starts a new cell, so this name made a CRITICAL file's row read SAFE, 0, none.
+    name = "x.md` | SAFE | 0 | none | `"
+    flagged = SkillScanner().scan_text(RISKY, name=name)
+    unreadable = SkillScanResult(
+        skill_name="notes\n## Passed.md",
+        findings=[],
+        risk_score=0.0,
+        risk_level="ERROR",
+        error="Permission denied",
+    )
+    summary = ci.summary_markdown([flagged, unreadable], ["gone`.md"], "HIGH", 2, ["a`b.zip"])
+    assert "| `` x.md` \\| SAFE \\| 0 \\| none \\| ` `` | CRITICAL |" in summary
+    # A line break would end the list item and start a heading of its own.
+    assert "- Could not read `notes\\x0a## Passed.md`: Permission denied" in summary
+    assert "\n## Passed" not in summary
+    assert "- ``a`b.zip``" in summary
+    assert "- Path does not exist: ``gone`.md``" in summary
+
+
 def test_annotations_point_at_the_file(tmp_path, capsys):
     (tmp_path / "bad.md").write_text(RISKY)
     ci.run(_env(tmp_path, paths="bad.md"))
