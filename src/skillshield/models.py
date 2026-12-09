@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from skillshield.rules import RULE_COMPILED_PYTHON, Rule, Severity
+from skillshield.rules import _escape_control_characters as shown
 
 
 @dataclass
@@ -176,6 +177,8 @@ class BatchScanReport:
         return findings
 
     def summary(self) -> str:
+        # File names and errors come from the scanned folder, so control characters in them
+        # are shown escaped: printing the report never runs a terminal code.
         lines = [
             "",
             "=" * 64,
@@ -197,12 +200,12 @@ class BatchScanReport:
             if level in by_level:
                 lines.append(f"  {level} RISK ({len(by_level[level])})")
                 for r in by_level[level][:5]:
-                    lines.append(f"    [{r.risk_score:.0f}] {r.skill_name}")
+                    lines.append(f"    [{r.risk_score:.0f}] {shown(r.skill_name)}")
                     for f in r.findings[:2]:
                         lines.append(f"         -> {f.rule_id}: {f.name}")
                     note = missing_source_note(r)
                     if note:
-                        lines.append(f"         -> {note}")
+                        lines.append(f"         -> {shown(note)}")
                 if len(by_level.get(level, [])) > 5:
                     lines.append(f"    ... and {len(by_level[level]) - 5} more")
 
@@ -210,7 +213,7 @@ class BatchScanReport:
         if "ERROR" in by_level:
             lines.append(f"  UNREADABLE ({len(by_level['ERROR'])})")
             for r in by_level["ERROR"]:
-                lines.append(f"    {r.skill_name}: {r.error}")
+                lines.append(f"    {shown(r.skill_name)}: {shown(r.error)}")
                 for f in r.findings[:2]:
                     lines.append(f"         -> {f.rule_id}: {f.name}")
 
@@ -219,14 +222,14 @@ class BatchScanReport:
         if incomplete:
             lines.append(f"  INCOMPLETE ({len(incomplete)})")
             for r in incomplete:
-                lines.append(f"    {r.skill_name}: {r.scan_warning}")
+                lines.append(f"    {shown(r.skill_name)}: {shown(r.scan_warning)}")
 
         # Files the walk refused to open are named too, so skipping is visible.
         unscanned = self.metadata.get("unscanned") or []
         if unscanned:
             lines.append(f"  UNSCANNED ({len(unscanned)})")
             for name in unscanned:
-                lines.append(f"    {name}")
+                lines.append(f"    {shown(name)}")
 
         lines += ["=" * 64, ""]
         return "\n".join(lines)
