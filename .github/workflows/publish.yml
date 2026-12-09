@@ -25,7 +25,9 @@ jobs:
       name: pypi
       url: https://pypi.org/project/skillshield
     permissions:
-      id-token: write
+      id-token: write # publish to PyPI without a stored password, and sign the files
+      attestations: write # record where the files were built
+      contents: write # attach the files to the GitHub release
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -33,4 +35,17 @@ jobs:
           python-version: "3.11"
       - run: pip install build
       - run: python -m build
+      # A signed record that these files were built by this workflow from this commit.
+      # Anyone can check it with `gh attestation verify` (see SECURITY.md).
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      # PyPI also stores a signed attestation for each file it receives.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: true
+      # The same files on the release page, so they can be checked without PyPI.
+      - if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber
