@@ -36,6 +36,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-105 | MEDIUM | Tool with No Description or Input Schema | An MCP tool in a saved listing with a missing or blank description, or no input schema. |
 | SG-106 | LOW | Excessive Tool Count | A server exposes more than 50 tools, increasing tool-selection confusion and the attack surface for tool poisoning. |
 | SG-107 | LOW | Sampling or Elicitation With File or Network Tool | A saved listing declares `sampling` or `elicitation` and also has a tool whose name, parameters or description touch files or the network. A description that denies it ("Does not read files") is not counted, but a denial covers only its own sentence. The capability alone is not flagged. |
+| SG-108 | MEDIUM | Unsafe Agent Card Endpoint | A saved A2A agent card serves its agent (`url`, or an interface `url`) over HTTP to a host other than loopback, declares no `securitySchemes` for a remote endpoint, or embeds a credential in them. The same checks as SG-101, at MEDIUM, on the saved card only. |
 
 That is 6 CRITICAL rules, 16 HIGH rules, 6 MEDIUM rules and 2 LOW rules (30 rules total). Run `skillshield rules` to see each rule with its tags.
 
@@ -58,6 +59,7 @@ They are planned, and each one is added to this table as it lands:
 | SG-105 | #139 | Tool with no description or input schema | added |
 | SG-106 | #140 | Excessive tool count | implemented |
 | SG-107 | #245 | Sampling or elicitation with a file or network tool | implemented |
+| SG-108 | #249 | Unsafe agent card endpoint | implemented |
 
 Every rule is tagged with the OWASP risks it relates to; see [SkillShield and agentic security](#skillshield-and-agentic-security).
 
@@ -115,6 +117,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata |
 | SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
 | SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills |
+| SG-108 | Unsafe Agent Card Endpoint | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
 
 AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014 and SG-021 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, and terminal codes that hide text from a person reading it in a terminal.
 

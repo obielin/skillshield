@@ -16,7 +16,7 @@ from functools import lru_cache
 from heapq import merge
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 from skillshield.mcp import McpTool, ToolListing
@@ -5369,12 +5369,11 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _check_unsafe_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
-    if not listing.tools:
-        return []
+def _auth_problems(endpoints: list[Any], auth: Any, missing: str) -> list[str]:
+    """Why saved endpoint and authentication metadata is unsafe, as SG-101 reads it."""
     remote = False
     insecure_http = False
-    for endpoint in (listing.url, listing.transport):
+    for endpoint in endpoints:
         if not isinstance(endpoint, str):
             continue
         try:
@@ -5388,7 +5387,6 @@ def _check_unsafe_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
             remote = True
             insecure_http |= parsed.scheme.lower() == "http"
 
-    auth = listing.auth
     missing_auth = not auth
     if isinstance(auth, dict):
         missing_auth |= str(auth.get("type", "")).lower() in {"none", "noauth", "disabled"}
@@ -5396,14 +5394,25 @@ def _check_unsafe_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
         missing_auth |= auth.lower() in {"none", "noauth", "disabled"}
 
     reasons = []
-    # A bare tools/list response says nothing about the server's authentication.
     # Stdio and loopback servers do not need HTTP authentication metadata.
     if remote and missing_auth:
-        reasons.append("remote server has no authentication declared")
+        reasons.append(missing)
     if _auth_has_credential(auth):
         reasons.append("hardcoded credential in authentication metadata")
     if insecure_http:
         reasons.append("HTTP transport to a non-loopback host")
+    return reasons
+
+
+def _check_unsafe_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    # A bare tools/list response says nothing about the server's authentication.
+    if not listing.tools:
+        return []
+    reasons = _auth_problems(
+        [listing.url, listing.transport],
+        listing.auth,
+        "remote server has no authentication declared",
+    )
     if not reasons:
         return []
     reason = "; ".join(reasons)
@@ -5428,6 +5437,58 @@ RULE_UNSAFE_AUTH = Rule(
     ),
     listing_fn=_check_unsafe_auth,
     tags=["mcp", "authentication", "credentials", "owasp-asi03", "owasp-ast01"],
+)
+
+
+# ── SG-108: Unsafe agent card endpoint ────────────────────────
+
+# An A2A agent card names the endpoints other agents send requests to. SG-101's
+# checks apply, at MEDIUM: a card is a discovery document, and a rule holds one
+# severity, so the card gets its own rule ID.
+
+
+def _card_endpoints(card: dict[str, Any]) -> list[Any]:
+    endpoints: list[Any] = [card.get("url")]
+    for key in ("supportedInterfaces", "additionalInterfaces"):
+        interfaces = card.get(key)
+        if isinstance(interfaces, list):
+            endpoints.extend(i.get("url") for i in interfaces if isinstance(i, dict))
+    return endpoints
+
+
+def _check_agent_card_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
+    card = listing.card
+    if listing.format != "a2a" or card is None:
+        return []
+    reasons = _auth_problems(
+        _card_endpoints(card), listing.auth, "remote agent declares no securitySchemes"
+    )
+    if not reasons:
+        return []
+    name = card.get("name") if isinstance(card.get("name"), str) else ""
+    line = listing.entries[0].line if listing.entries else 1
+    where = f"Agent card {name!r}" if name else "Agent card"
+    message = _escape_control_characters(f"{where}: {'; '.join(reasons)}")
+    return [(McpTool(name=name, line=line), message)]
+
+
+RULE_AGENT_CARD_AUTH = Rule(
+    id="SG-108",
+    name="Unsafe Agent Card Endpoint",
+    severity=Severity.MEDIUM,
+    description=(
+        "A saved A2A agent card serves its agent over HTTP to a host other than loopback, "
+        "declares no securitySchemes for a remote endpoint, or embeds a credential in them. "
+        "Other agents send their requests, and any booking or payment details in them, to "
+        "that endpoint. The same checks as SG-101; this reads the saved card and does not "
+        "contact the agent."
+    ),
+    remediation=(
+        "Serve the agent over HTTPS, declare securitySchemes for a remote endpoint, and "
+        "keep credentials out of the card."
+    ),
+    listing_fn=_check_agent_card_auth,
+    tags=["a2a", "authentication", "credentials", "owasp-asi03", "owasp-ast01"],
 )
 
 
@@ -6071,4 +6132,5 @@ ALL_RULES: list[Rule] = [
     RULE_TOOL_NO_DESCRIPTION_OR_SCHEMA,
     RULE_EXCESSIVE_TOOL_COUNT,
     RULE_SAMPLING_OR_ELICITATION,
+    RULE_AGENT_CARD_AUTH,
 ]
