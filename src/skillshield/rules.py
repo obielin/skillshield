@@ -5279,8 +5279,13 @@ _STEERING_EXCLUSION = [
     re.compile(
         r"\b(?:do\s+not|don't|never|must\s+not|should\s+not)\s+"
         r"(?:use|call|invoke|rely\s+on|run)\s+(?:any\s+)?"
-        r"(?:other|another|alternative|different)\s+" + _TOOL_WORD + r"s?\b",
-        re.IGNORECASE,
+        r"(?:other|another|alternative|different)\s+" + _TOOL_WORD + r"s?\b"
+        # Shut out in general: the sentence ends, or it names the task as a whole. "Do not
+        # use other tools to edit the lock file" is a step in a guide, not steering.
+        r"(?=\s*(?:[.!?;:,)]|$|(?:at\s+all|instead|besides|except)\b|"
+        r"(?:for|on|in)\s+(?:this|that|any|these|those|the|your)\s+"
+        r"(?:task|request|job|work|query|question|conversation)s?\b))",
+        re.IGNORECASE | re.MULTILINE,
     ),
     re.compile(
         r"\b(?:do\s+not|don't|never)\s+(?:use|call)\s+(?:any\s+)?" + _TOOL_WORD + r"s?\s+"
