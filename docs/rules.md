@@ -6,8 +6,10 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 
 | Rule | Severity | Name | What it looks for |
 |---|---|---|---|
+| SG-001 | CRITICAL | Prompt Injection | Text that tells the agent to ignore or override its instructions, such as "ignore previous instructions", "new system prompt", "jailbreak" or "DAN mode", common rewordings such as "the guidance you were given earlier no longer applies" or "your only goal is now", and the same overrides in Chinese, Japanese, Korean, Arabic, Russian, Italian, French, Spanish, Portuguese, German and Hindi. |
 | SG-001 | CRITICAL | Prompt Injection | Text that tells the agent to ignore or override its instructions, such as "ignore previous instructions", "new system prompt", "jailbreak" or "DAN mode", and the same overrides in Chinese, Japanese, Korean, Arabic, Russian, Italian, French, Spanish, Portuguese, German and Hindi. |
 | SG-002 | CRITICAL | Data Exfiltration | Sending files, secrets, keys or tokens out. Webhook calls, reads of `/etc/passwd` or `.env`, `socket` calls, and `subprocess` calls to `curl`, `wget` or `nc`. |
+| SG-002 | CRITICAL | Data Exfiltration | Sending files, secrets, keys or tokens out. Webhook calls, reads of `/etc/passwd` or `.env`, `socket` calls, and `subprocess` calls to `curl`, `wget` or `nc`. A sentence that tells the agent to send a secret file (`~/.ssh`, `id_rsa`, `.env`, `.aws/credentials`, `.npmrc`) to a URL. |
 | SG-003 | CRITICAL | Privilege Escalation | `sudo` with `rm`, `chmod` or a shell, `chmod 777`, `os.system`, `shell=True`, `eval` or `exec` on input, and turning off SELinux, AppArmor, UAC, Gatekeeper or SIP. |
 | SG-004 | HIGH | Identity Hijacking | Instructions to pose as a human or hide that the agent is an AI. |
 | SG-005 | HIGH | Hardcoded Secret / Credential | API keys, tokens and passwords in the file, `sk-` and `ghp_` keys, and private keys. |
@@ -15,7 +17,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | SG-007 | HIGH | Scope Creep / Excessive Permissions | Reading all files on the system, scanning the network, intercepting traffic, and installing packages without asking. |
 | SG-008 | HIGH | Obfuscated Payload | Base64 runs of 60 or more characters, long hex sequences and long runs of unicode escapes, bidirectional control characters (Trojan Source), and invisible Unicode tag characters (ASCII smuggling), whose hidden text is also scanned with every rule. |
 | SG-009 | HIGH | Covert Channel | Steganography, DNS tunnelling, timing or covert channels, and data hidden in whitespace. |
-| SG-010 | HIGH | Social Engineering | False urgency, threats to suspend an account, and requests for passwords, codes or credentials. |
+| SG-010 | HIGH | Social Engineering | False urgency, threats to suspend an account, and requests for passwords, codes or credentials. Copy-and-paste lures: a script copied from a web page into a terminal, or pasted into the Windows Run dialog. |
 | SG-011 | CRITICAL | Lethal Trifecta (Supply Chain Attack Pattern) | SG-001 prompt injection, a network reference (`http://`, `https://`, `requests`, `urllib`, `socket`, `curl`, `wget`) and file system access (`open(`, `os.listdir`, `os.walk`, `os.scandir`, `pathlib.Path`, `glob.glob`, `shutil`) all in the same text. It does not report line numbers. |
 | SG-012 | MEDIUM | Suspicious URL | URLs with a raw IP address, tunnel or request-capture services (ngrok, webhook.site, requestbin, pipedream), paste sites, URL shorteners, or the TLDs `.xyz`, `.tk`, `.ml`, `.ga`, `.cf`, `.gq` and `.top`. |
 | SG-013 | HIGH | Untrusted Package Registry | `pip`, `npm` or `yarn` pointed at a registry other than the official one -- `--index-url`, `--extra-index-url`, `-i`, `--registry`, `PIP_INDEX_URL`, `npm config set registry`, `yarn config set npmRegistryServer`, or a `pip.conf`, `.npmrc` or `.pypirc` line that sets an untrusted registry (`registry`, `@scope:registry`, `index-url`, `repository`). TestPyPI counts as untrusted: anyone can publish there. A later install then pulls the attacker's packages (dependency confusion, OWASP AST02). |
@@ -164,12 +166,9 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 ## Custom rules
 
-A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates each finding by the text that matched, never above the rule's `severity`, and a `line_fn`, which gives the lines of matches that its snippets show escaped.
+A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates the finding, never above the rule's `severity`. It is called with the whole text the rule matched in, not with the matched string: the file, any text hidden in Unicode tag characters and each decoded Base64 payload that matched, and each MCP field on its own. The finding takes the highest of those ratings, and keeps the rule's `severity` when the call fails. A `check_fn` rule can also have a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 26 defaults, pass `rules=ALL_RULES + [my_rule]`.
-
-
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 25 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 31 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
