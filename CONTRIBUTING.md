@@ -167,7 +167,7 @@ To adopt it, open a new PR that keeps the original commits, so git keeps the aut
 
 ## AI-assisted contributions
 
-You may use AI tools to help write code, tests or descriptions. You are still the author:
+You may use AI tools to help write code, tests or descriptions. If you work with a coding agent, point it at [AGENTS.md](AGENTS.md), which sums up the rules on this page. You are still the author:
 
 - you must understand every line you submit and be able to answer questions about it;
 - you must have run the checks yourself;
