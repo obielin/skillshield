@@ -23,9 +23,11 @@ from skillshield.rules import (
     RULE_FILLER_PADDING,
     Rule,
     Severity,
+    _escape_control_characters,
     _text_without_filler,
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
+    html_comment_spans,
 )
 
 # Severity weights for risk score calculation
@@ -66,6 +68,61 @@ SKILL_EXTENSIONS = {
 
 # Extensionless instruction files read by coding agents.
 _AGENT_RULE_FILENAMES = {".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".rules"}
+
+
+# SG-027 reads HTML comments where Markdown hides them: Markdown files and the agent rule
+# files below. Text passed in directly is read when its name has no extension, as for
+# stdin, --text and the Python API's default name.
+_MARKDOWN_EXTENSIONS = {".md", ".mdc"}
+_HTML_COMMENT_RULE_ID = "SG-027"
+_INSIDE_HTML_COMMENT = "[inside an HTML comment]"
+
+
+_UNNAMED_TEXT = {"skill", "my_skill"}
+
+
+def _reads_html_comments(name: str) -> bool:
+    p = Path(name)
+    return (
+        p.suffix.lower() in _MARKDOWN_EXTENSIONS
+        or _is_agent_rule_file(p)
+        # Text with no file of its own: stdin and --text ("<stdin>", "<inline>") and the
+        # Python API's default name. A real extensionless file such as LICENSE is not read.
+        or name.startswith("<")
+        or name in _UNNAMED_TEXT
+    )
+
+
+def _in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
+    index = bisect_right(spans, (offset, float("inf"))) - 1
+    return index >= 0 and spans[index][0] <= offset < spans[index][1]
+
+
+def _mark_snippets_in_comments(
+    text: str, rule: Rule, snippets: list[str], spans: list[tuple[int, int]]
+) -> list[str]:
+    """Mark each snippet whose match sits inside an HTML comment.
+
+    A pattern rule's snippets are its matches in order, so each one is placed by its own
+    match offset. Other snippets are placed by their next occurrence after the one before,
+    so a repeated snippet is checked where it repeats rather than at its first copy. A
+    snippet that is not in the text as written is left unmarked.
+    """
+    if rule.pattern is not None:
+        offsets = [m.start() for m in rule.pattern.finditer(text)]
+        if len(offsets) == len(snippets):
+            return [
+                f"{_INSIDE_HTML_COMMENT} {s}" if _in_spans(o, spans) else s
+                for s, o in zip(snippets, offsets)
+            ]
+    marked = []
+    after: dict[str, int] = {}
+    for snippet in snippets[:_MAX_SNIPPETS_LOCATED]:
+        offset = text.find(snippet, after.get(snippet, 0)) if snippet else -1
+        if offset >= 0:
+            after[snippet] = offset + 1
+        marked.append(f"{_INSIDE_HTML_COMMENT} {snippet}" if _in_spans(offset, spans) else snippet)
+    return marked + snippets[_MAX_SNIPPETS_LOCATED:]
 
 
 def _is_agent_rule_file(path: Path) -> bool:
@@ -454,6 +511,7 @@ class SkillScanner:
         listing: ToolListing | None = None,
         *,
         _base64_budget: _Base64Budget | None = None,
+        _reads_comments: bool | None = None,
     ) -> SkillScanResult:
         """
         Scan a skill provided as plain text.
@@ -499,11 +557,19 @@ class SkillScanner:
         else:
             decoded, scan_warning = [], ""
 
+        # A finding whose match sits inside an HTML comment says so, where Markdown hides it.
+        # scan_file decides from the path; text passed in directly is judged by its name.
+        comments = _reads_html_comments(name) if _reads_comments is None else _reads_comments
+        comment_spans = html_comment_spans(text) if comments and "<!--" in text else []
+
         for rule in self.rules:
             if self._below_min_severity(rule.severity):
                 continue
             # Other rules read the collapsed text. This rule reads the original run.
             subject = text if line_map and rule.id == RULE_FILLER_PADDING.id else body
+
+            if rule.id == _HTML_COMMENT_RULE_ID and not comments:
+                continue
             try:
                 snippets = rule.match(subject)
             except Exception:
@@ -518,7 +584,8 @@ class SkillScanner:
                 hits = []
             found_decoded: list[tuple[str, int]] = []
             matched_payloads: list[str] = []
-            if rule.id != "SG-008":
+            # SG-027 reads comments a renderer hides in the file itself, not in decoded text.
+            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID):
                 for payload, payload_line in decoded:
                     try:
                         found = rule.match(payload)
@@ -583,6 +650,8 @@ class SkillScanner:
                     )
                 except Exception:
                     rated = None
+            if comment_spans and rule.id != _HTML_COMMENT_RULE_ID:
+                snippets = _mark_snippets_in_comments(text, rule, snippets, comment_spans)
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
@@ -638,7 +707,9 @@ class SkillScanner:
                         )
                         field_result = field_results.get(readable)
                         if field_result is None:
-                            field_result = field_scanner.scan_text(readable, _base64_budget=budget)
+                            field_result = field_scanner.scan_text(
+                                readable, _base64_budget=budget, _reads_comments=comments
+                            )
                             field_results[readable] = field_result
                         if not field_result.scan_complete:
                             scan_warning = scan_warning or field_result.scan_warning
@@ -716,7 +787,12 @@ class SkillScanner:
                 listing = parse_listing(text, p.suffix)
             except ListingError as e:
                 broken = f"malformed MCP tool listing: {e}"
-        result = self.scan_text(text, name=p.name, listing=listing)
+        result = self.scan_text(
+            text,
+            name=p.name,
+            listing=listing,
+            _reads_comments=p.suffix.lower() in _MARKDOWN_EXTENSIONS or _is_agent_rule_file(p),
+        )
         if broken:
             # The text rules still ran, so their findings stay with the file, but a listing
             # that cannot be read is never reported as SAFE.
@@ -890,4 +966,5 @@ class SkillScanner:
 
     def _log(self, msg: str) -> None:
         if self.verbose:
-            print(msg, file=sys.stderr)
+            # Progress lines name the files being scanned, so they are escaped like a report.
+            print(_escape_control_characters(msg), file=sys.stderr)
