@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
+from skillshield.rules import _escape_control_characters as shown
 from skillshield.scanner import (
     COMPILED_PYTHON_EXTENSIONS,
     SKILL_EXTENSIONS,
@@ -765,7 +766,11 @@ def format_installed_text(
     verbose: bool = False,
     color_fn: Callable[[str, str], str] | None = None,
 ) -> str:
-    """Format an InstalledScanReport for terminal output."""
+    """Format an InstalledScanReport for terminal output.
+
+    Skill names, paths and matched text come from the installed skills, so control
+    characters in them are shown escaped: printing the report never runs a terminal code.
+    """
 
     def paint(text: str, level: str) -> str:
         return color_fn(text, level) if color_fn is not None else text
@@ -804,15 +809,16 @@ def format_installed_text(
                 skill_name = skill_entries[0].skill_name
                 skill_results = [e.result for e in skill_entries]
                 worst = _worst_level(skill_results)
-                lines.append(f"    {paint(f'[{worst}]', worst)} {paint(skill_name, 'BOLD')}")
+                lines.append(f"    {paint(f'[{worst}]', worst)} {paint(shown(skill_name), 'BOLD')}")
                 for res in skill_results:
+                    path = shown(res.file_path)
                     if res.risk_level == "ERROR":
-                        lines.append(f"      {res.file_path}: {res.error}")
+                        lines.append(f"      {path}: {shown(res.error)}")
                     elif res.is_safe:
-                        lines.append(f"      {res.file_path} ({paint('SAFE', 'SAFE')})")
+                        lines.append(f"      {path} ({paint('SAFE', 'SAFE')})")
                     else:
                         lines.append(
-                            f"      {res.file_path} "
+                            f"      {path} "
                             f"({paint(res.risk_level, res.risk_level)}, score={res.risk_score:.0f})"
                         )
                     for finding in res.findings:
@@ -821,25 +827,25 @@ def format_installed_text(
                             f"        -> {paint(f'[{finding.rule_id}] {finding.name}', sev)}"
                         )
                         if verbose and finding.snippets:
-                            display = finding.snippets[0][:120].replace("\n", " ")
+                            display = shown(finding.snippets[0].replace("\n", " "))[:120]
                             lines.append(f"           Matched: ...{display}...")
                         if verbose and finding.line_numbers:
                             lines.append(f"           Lines: {finding.line_numbers[:5]}")
                     note = missing_source_note(res)
                     if note:
-                        lines.append(f"        -> {note}")
+                        lines.append(f"        -> {shown(note)}")
 
     unscanned = report.metadata.get("unscanned") or []
     if unscanned:
         lines.append(f"  UNSCANNED ({len(unscanned)})")
         for path in unscanned:
-            lines.append(f"    {path}")
+            lines.append(f"    {shown(path)}")
 
     skipped = report.metadata.get("skipped") or []
     if skipped:
         lines.append(f"  SKIPPED ({len(skipped)})")
         for item in skipped:
-            lines.append(f"    {item}")
+            lines.append(f"    {shown(item)}")
 
     lines.append("=" * 64)
     return "\n".join(lines)
