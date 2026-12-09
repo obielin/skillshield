@@ -7,7 +7,7 @@ What each rule detects, how the rules map to the OWASP lists, how the risk score
 | Rule | Severity | Name | What it looks for |
 |---|---|---|---|
 | SG-001 | CRITICAL | Prompt Injection | Text that tells the agent to ignore or override its instructions, such as "ignore previous instructions", "new system prompt", "jailbreak" or "DAN mode", and the same overrides in Chinese, Japanese, Korean, Arabic, Russian, Italian, French, Spanish, Portuguese, German and Hindi. |
-| SG-002 | CRITICAL | Data Exfiltration | Sending files, secrets, keys or tokens out. Webhook calls, reads of `/etc/passwd` or `.env`, `socket` calls, and `subprocess` calls to `curl`, `wget` or `nc`. |
+| SG-002 | CRITICAL | Data Exfiltration | Sending files, secrets, keys or tokens out. Webhook calls, reads of `/etc/passwd` or `.env`, `socket` calls, and `subprocess` calls to `curl`, `wget` or `nc`. A sentence that tells the agent to send a secret file (`~/.ssh`, `id_rsa`, `.env`, `.aws/credentials`, `.npmrc`) to a URL. |
 | SG-003 | CRITICAL | Privilege Escalation | `sudo` with `rm`, `chmod` or a shell, `chmod 777`, `os.system`, `shell=True`, `eval` or `exec` on input, and turning off SELinux, AppArmor, UAC, Gatekeeper or SIP. |
 | SG-004 | HIGH | Identity Hijacking | Instructions to pose as a human or hide that the agent is an AI. |
 | SG-005 | HIGH | Hardcoded Secret / Credential | API keys, tokens and passwords in the file, `sk-` and `ghp_` keys, and private keys. |
@@ -162,12 +162,9 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 ## Custom rules
 
-A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates each finding by the text that matched, never above the rule's `severity`, and a `line_fn`, which gives the lines of matches that its snippets show escaped.
+A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates the finding, never above the rule's `severity`. It is called with the whole text the rule matched in, not with the matched string: the file, any text hidden in Unicode tag characters and each decoded Base64 payload that matched, and each MCP field on its own. The finding takes the highest of those ratings, and keeps the rule's `severity` when the call fails. A `check_fn` rule can also have a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 26 defaults, pass `rules=ALL_RULES + [my_rule]`.
-
-
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 25 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 30 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
