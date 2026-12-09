@@ -1,6 +1,7 @@
 """Tests for skillshield.ci, which the GitHub Action runs."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -594,3 +595,58 @@ def test_console_emits_separate_annotation_per_finding_line(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "file=multi.json,line=3,title=SkillShield CRITICAL::" in out
     assert "file=multi.json,line=4,title=SkillShield CRITICAL::" in out
+
+
+def test_action_reports_directory_walk_errors(tmp_path, monkeypatch, capsys):
+    (tmp_path / "visible.md").write_text("hello", encoding="utf-8")
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "SKILL.md").write_text(RISKY, encoding="utf-8")
+
+    real_walk = os.walk
+
+    def walk(path, topdown=True, onerror=None):
+        for root, directories, filenames in real_walk(path, topdown=topdown, onerror=onerror):
+            if Path(root) == tmp_path and "private" in directories:
+                directories.remove("private")
+                if onerror is not None:
+                    onerror(PermissionError(13, "Permission denied", str(private)))
+            yield root, directories, filenames
+
+    monkeypatch.setattr(ci.os, "walk", walk)
+
+    assert ci.run(_env(tmp_path, paths=".")) == 2
+    output = capsys.readouterr().out
+    assert "::error file=private::SkillShield could not read this file:" in output
+    assert "SkillShield skipped 1 file(s)" in output
+
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "| Unreadable files | 1 |" in summary
+    assert "| Unscanned files | 1 |" in summary
+    assert "- `private`" in summary
+    assert _outputs(tmp_path)["exit-code"] == "2"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="requires POSIX directory permissions and a non-root test runner",
+)
+def test_real_unreadable_directory_is_reported_by_the_action(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "SKILL.md").write_text(RISKY, encoding="utf-8")
+    private.chmod(0)
+
+    try:
+        results, missing, unscanned = ci._scan_paths(["."], tmp_path)
+        errors = [result for result in results if result.risk_level == "ERROR"]
+        assert missing == []
+        assert [result.skill_name for result in errors] == ["private"]
+        assert unscanned == ["private"]
+        assert ci.run(_env(tmp_path, paths=".")) == 2
+        summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+        assert "| Unreadable files | 1 |" in summary
+        assert "| Unscanned files | 1 |" in summary
+        assert "- `private`" in summary
+    finally:
+        private.chmod(0o755)
