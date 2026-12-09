@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skillshield import ci
+from skillshield import SkillScanner, ci
 from skillshield.models import SkillScanResult
 
 FIXTURES = Path(__file__).parent / "fixtures" / "action"
@@ -595,6 +595,38 @@ def test_console_emits_separate_annotation_per_finding_line(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "file=multi.json,line=3,title=SkillShield CRITICAL::" in out
     assert "file=multi.json,line=4,title=SkillShield CRITICAL::" in out
+
+
+def test_annotations_escape_file_names_and_messages():
+    # A file name comes from the scanned tree. Unescaped, a comma or a colon in it ends the
+    # file= property early, and a line break starts a workflow command of its own, such as
+    # ::stop-commands::, which would hide every annotation after it.
+    name = "skills/notes, v2::draft\n::stop-commands::pause.md"
+    flagged = SkillScanner().scan_text(RISKY, name=name)
+    unreadable = SkillScanResult(
+        skill_name=name,
+        findings=[],
+        risk_score=0.0,
+        risk_level="ERROR",
+        error="read 50%\nof it",
+    )
+    lines = ci.console_report([flagged, unreadable], ["gone\n::stop-commands::x"], 2).splitlines()
+
+    assert not [line for line in lines if line.startswith("::stop-commands")]
+    escaped = "skills/notes%2C v2%3A%3Adraft%0A%3A%3Astop-commands%3A%3Apause.md"
+    unread = f"::error file={escaped}::SkillShield could not read this file: read 50%25%0Aof it"
+    finding = f"::warning file={escaped},line=1,title=SkillShield CRITICAL::SG-001 Prompt Injection"
+    assert unread in lines
+    assert finding in lines
+    assert "::error::SkillShield: path does not exist: gone%0A::stop-commands::x" in lines
+
+
+def test_stale_ignore_entry_annotation_escapes_the_ignore_file_name(tmp_path, capsys):
+    (tmp_path / "SKILL.md").write_text("Summarise the meeting.\n", encoding="utf-8")
+    (tmp_path / "reviewed, old.txt").write_text("SG-001 - Quoted in our docs\n")
+    env = _env(tmp_path, paths="SKILL.md", ignore_file="reviewed, old.txt")
+    assert ci.run(env) == 0
+    assert "::warning file=reviewed%2C old.txt,line=1::" in capsys.readouterr().out
 
 
 def test_action_reports_directory_walk_errors(tmp_path, monkeypatch, capsys):
