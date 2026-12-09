@@ -6154,9 +6154,8 @@ def _align_filler_start(text: str, start: int, end: int, period: int) -> int | N
         and "\n" in text[start : start + period]
     ):
         newline = text.find("\n", start, end)
-        if newline < 0 or newline + 1 >= end:
-            return None
-        start = newline + 1
+        if newline >= 0 and end - (newline + 1) >= _FILLER_MIN_CHARS:
+            start = newline + 1
     if end - start < _FILLER_MIN_CHARS or start + period > end:
         return None
     return start
@@ -6233,14 +6232,23 @@ def _show_filler_pattern(pattern: str) -> str:
     return _escape_control_characters(shown)
 
 
-def _filler_line(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
+def _filler_run_lines(text: str, runs: list[_FillerRun]) -> list[int]:
+    """Starting 1-based line number of each ordered run in one forward pass."""
+    lines: list[int] = []
+    line = 1
+    prev = 0
+    for run in runs:
+        if run.start > prev:
+            line += text.count("\n", prev, run.start)
+            prev = run.start
+        lines.append(line)
+    return lines
 
 
 def _check_filler_padding(text: str) -> list[str]:
+    runs = _find_filler_runs(text)
     snippets = []
-    for run in _find_filler_runs(text):
-        line = _filler_line(text, run.start)
+    for run, line in zip(runs, _filler_run_lines(text, runs), strict=True):
         length = run.end - run.start
         snippets.append(
             f'{length:,}-character repeating run of "{_show_filler_pattern(run.pattern)}" '
@@ -6250,7 +6258,8 @@ def _check_filler_padding(text: str) -> list[str]:
 
 
 def _filler_padding_lines(text: str) -> list[int]:
-    return [_filler_line(text, run.start) for run in _find_filler_runs(text)]
+    runs = _find_filler_runs(text)
+    return _filler_run_lines(text, runs)
 
 
 def _odd_trailing_backslashes(text: str, pos: int, run_start: int = 0) -> bool:
@@ -6286,6 +6295,44 @@ def _odd_trailing_backslashes(text: str, pos: int, run_start: int = 0) -> bool:
     return count % 2 == 1
 
 
+_ASCII_HEX = frozenset("0123456789abcdefABCDEF")
+_JSON_NUM_BEFORE = frozenset("0123456789.+-,:[\r\n\t ")
+_JSON_NUM_AFTER = frozenset(",}]\r\n\t 0123456789.eE")
+
+
+def _json_unicode_escape_edge(text: str, start: int, room: int) -> int:
+    """Hex digits at `start` needed to finish an unescaped `\\uXXXX` before `start`."""
+    hex_before = 0
+    pos = start - 1
+    while pos >= 0 and hex_before < 3 and text[pos] in _ASCII_HEX:
+        hex_before += 1
+        pos -= 1
+    if pos < 1 or text[pos] != "u" or text[pos - 1] != "\\":
+        return 0
+    if not _odd_trailing_backslashes(text, pos, 0):
+        return 0
+    needed = 4 - hex_before
+    if needed > room or start + needed > len(text):
+        return 0
+    if all(char in _ASCII_HEX for char in text[start : start + needed]):
+        return needed
+    return 0
+
+
+def _in_json_number(text: str, start: int, end: int, pattern: str) -> bool:
+    """Whether a pure-digit filler run sits inside a JSON numeric literal."""
+    if not (pattern.isascii() and pattern.isdigit()):
+        return False
+    if start > 0:
+        before = text[start - 1]
+        if before in "eE":
+            if not (start >= 2 and text[start - 2].isascii() and text[start - 2].isdigit()):
+                return False
+        elif before not in _JSON_NUM_BEFORE:
+            return False
+    return end == len(text) or text[end] in _JSON_NUM_AFTER
+
+
 def _attached_edge(text: str, start: int, end: int, pattern: str, *, at_end: bool) -> int:
     """Characters of [start, end) that stay next to the text outside the run.
 
@@ -6317,6 +6364,8 @@ def _attached_edge(text: str, start: int, end: int, pattern: str, *, at_end: boo
         else:
             glued = start > 0 and _word_char(text[start - 1]) and _word_char(text[start])
             edge = 0 if glued else room
+    if not at_end:
+        edge = max(edge, _json_unicode_escape_edge(text, start, room))
     if edge <= 0:
         return 0
     # The gap is a space or a newline. One trailing backslash would escape it.
@@ -6365,7 +6414,7 @@ def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]
             line_map.append(orig_line)
             pos = newline + 1
 
-    def emit_gap(start: int, end: int) -> None:
+    def emit_gap(start: int, end: int, *, omit_space: bool = False) -> None:
         nonlocal orig_line
         if start >= end:
             return
@@ -6374,7 +6423,7 @@ def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]
             parts.append("\n")
             orig_line += newlines
             line_map.append(orig_line)
-        else:
+        elif not omit_space:
             parts.append(" ")
 
     for run in runs:
@@ -6389,7 +6438,11 @@ def _collapse_filler(text: str, runs: list[_FillerRun]) -> tuple[str, list[int]]
         if left + right >= end - start:
             continue
         emit_original(cursor, start + left)
-        emit_gap(start + left, end - right)
+        emit_gap(
+            start + left,
+            end - right,
+            omit_space=_in_json_number(text, start, end, run.pattern),
+        )
         # The right edge is ordinary text. The next copy, or the final one, keeps it.
         cursor = end - right
     emit_original(cursor, len(text))
