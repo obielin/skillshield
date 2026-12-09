@@ -164,7 +164,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-107 | LOW | Sampling or Elicitation With File or Network Tool |
 | SG-109 | MEDIUM | Unsafe Agent Card Endpoint |
 
-SG-001 to SG-019 and SG-021 to SG-028 read skill files of any kind. SG-101 to SG-109 check the structure of a saved MCP listing, and SG-109 the endpoints of a saved A2A agent card. Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
+SG-001 to SG-019 and SG-021 to SG-028 read skill files of any kind. SG-101 to SG-108 check the structure of a saved MCP listing, and SG-109 the endpoints of a saved A2A agent card. Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
 | SG-108 | HIGH | Schema Property Name Asks for Private Data |
 
 ## Documentation
