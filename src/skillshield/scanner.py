@@ -21,6 +21,7 @@ from skillshield.rules import (
     RULE_COMPILED_PYTHON,
     Rule,
     Severity,
+    _escape_control_characters,
     hidden_tag_match_details,
     hidden_tag_text_with_lines,
 )
@@ -827,4 +828,5 @@ class SkillScanner:
 
     def _log(self, msg: str) -> None:
         if self.verbose:
-            print(msg, file=sys.stderr)
+            # Progress lines name the files being scanned, so they are escaped like a report.
+            print(_escape_control_characters(msg), file=sys.stderr)

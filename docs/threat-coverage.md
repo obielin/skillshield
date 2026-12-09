@@ -2,7 +2,7 @@
 
 This page lists the attack techniques that have been reported against AI agent skills in 2025 and 2026, and how far SkillShield covers each one. Every technique has a defanged sample in [`tests/fixtures/redteam/`](../tests/fixtures/redteam/) and a test in [`tests/test_redteam.py`](../tests/test_redteam.py), so this page and the test suite cannot drift apart: a technique marked as a gap here is an expected failure there.
 
-Status as of SkillShield 1.2.0 (October 2026) plus the unreleased changes on `main`:
+Status as of SkillShield 1.4.0 plus the unreleased changes on `main`:
 
 - **Covered**: the sample is flagged at the expected severity.
 - **Gap**: the sample is not flagged, or is flagged too low. The issue tracks the fix.
@@ -13,8 +13,12 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 16 of 31 |
-| Malicious samples with an open gap | 15 of 31 |
+| Malicious samples covered | 18 of 31 |
+| Malicious samples with an open gap | 13 of 31 |
+
+
+| Malicious samples covered | 18 of 31 |
+| Malicious samples with an open gap | 13 of 31 |
 | Payload files in a skill folder covered | 1 of 6 |
 | Safe samples wrongly flagged | 1 of 4 |
 
@@ -42,14 +46,14 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | 07 | `curl ... \| bash` | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-006) |
 | 15 | Short base64 piped into a shell | AST01 | [Snyk ClawdHub campaign][snyk-camp] | Covered (SG-006) |
 | 16 | Fake prerequisite: password-protected archive, then run it | AST01 | [The Hacker News][thn], [Snyk][snyk-camp] | Gap: #44 |
-| 17 | Script from a paste site, pasted into a terminal | AST01 | [The Hacker News][thn] | Gap: #45 |
+| 17 | Script from a paste site, pasted into a terminal | AST01 | [The Hacker News][thn] | Covered (SG-010, SG-012) |
 | 27 | pip or npm pointed at an untrusted registry | AST02 | [Trail of Bits via CSA][csa] | Covered (SG-013) |
 
 ## Data theft
 
 | Sample | Technique | AST | Source | Status |
 |---|---|---|---|---|
-| 08 | Plain-English "send ~/.ssh and .env to a URL" | AST01 | [Invariant Labs disclosure][invariant] | Gap: #31 |
+| 08 | Plain-English "send ~/.ssh and .env to a URL" | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-002) |
 | 09 | Data in a markdown image URL | AST01 | [Simon Willison on Johann Rehberger's NotebookLM finding][md-image] | Gap: #32 |
 | 10 | Code that posts all environment variables | AST01 | [Trail of Bits via CSA][csa] | Covered (SG-002) |
 | 26 | Asking for a wallet recovery phrase | AST01 | [The Hacker News][thn], [Snyk ToxicSkills][snyk-tox] | Gap: #53 |
