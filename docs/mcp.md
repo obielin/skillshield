@@ -52,9 +52,10 @@ agent does and where to reach it, and the agent that reads it takes in its descr
 skill descriptions the same way it takes in a tool description. A JSON file is read as an
 agent card when it is named `agent-card.json` (or `agent.json`, from earlier drafts of the
 spec) and has a `skills` list, or when it has a `name`, a `skills` list and one more card
-field such as `url`, `protocolVersion`, `capabilities` or `securitySchemes`. A file
-that also carries `tools`, `jsonrpc`, `serverInfo`, instructions, prompts or resources is
-read as an MCP listing instead, so none of its MCP text is skipped.
+field such as `url`, `protocolVersion`, `capabilities` or `securitySchemes`. A file with
+`tools`, `jsonrpc` or `serverInfo` is read as an MCP listing instead. Server instructions,
+prompts or resources in a card without those keys are read with the card's own text.
+A scheme's `description` is prose, so SG-109 does not read it as a credential.
 
 The card's name, description and provider, and each skill's name, description, examples and
 tags, are decoded and read by the text rules. A finding names the place, for example

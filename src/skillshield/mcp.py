@@ -229,8 +229,9 @@ def _is_agent_card(data: dict[str, Any], card_name: bool) -> bool:
     """An agent card by its file name, or by a name, a skills list and one more card field."""
     if "tools" in data or "jsonrpc" in data or not isinstance(data.get("skills"), list):
         return False
-    # An MCP body (instructions, prompts, resources, messages) keeps its MCP surfaces.
-    if "serverInfo" in data or _has_mcp_body(data):
+    # A signed MCP listing keeps its MCP handling. An unsigned one with MCP text is
+    # still read as a card, and that text is added to the card's entries below.
+    if "serverInfo" in data:
         return False
     if card_name:
         return True
@@ -248,6 +249,11 @@ def _agent_card(data: dict[str, Any], text: str) -> ToolListing:
             [data.get("name"), data.get("description"), data.get("provider")],
         )
     ]
+    try:
+        # Instructions, prompts or resources beside the card are read as they are in MCP.
+        entries.extend(_surface_entries(data, text, []))
+    except ListingError:
+        pass
     skills = data["skills"]
     for i, (skill, line) in enumerate(zip(skills, _tool_lines(text, ["skills"], len(skills)))):
         if not isinstance(skill, dict):

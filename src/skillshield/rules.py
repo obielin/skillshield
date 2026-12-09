@@ -5456,12 +5456,23 @@ def _card_endpoints(card: dict[str, Any]) -> list[Any]:
     return endpoints
 
 
+def _without_descriptions(value: Any) -> Any:
+    """securitySchemes without their prose: a scheme's description is not a credential."""
+    if isinstance(value, dict):
+        return {k: _without_descriptions(v) for k, v in value.items() if k != "description"}
+    if isinstance(value, list):
+        return [_without_descriptions(v) for v in value]
+    return value
+
+
 def _check_agent_card_auth(listing: ToolListing) -> list[tuple[McpTool, str]]:
     card = listing.card
     if listing.format != "a2a" or card is None:
         return []
     reasons = _auth_problems(
-        _card_endpoints(card), listing.auth, "remote agent declares no securitySchemes"
+        _card_endpoints(card),
+        _without_descriptions(listing.auth),
+        "remote agent declares no securitySchemes",
     )
     if not reasons:
         return []
