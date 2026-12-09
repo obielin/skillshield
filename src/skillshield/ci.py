@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
-from skillshield.rules import Severity
+from skillshield.rules import Severity, _escape_control_characters
 from skillshield.sarif import report_to_sarif
 from skillshield.scanner import (
     COMPILED_PYTHON_EXTENSIONS,
@@ -219,6 +220,26 @@ def _visible_unscanned(unscanned: list[str], workspace: Path) -> list[str]:
     return (visible + hidden)[:MAX_UNSCANNED_LISTED]
 
 
+_BACKTICK_RUN = re.compile(r"`+")
+
+
+def _md_code(text: str, in_table: bool = False) -> str:
+    """Text from the scanned tree as a Markdown code span it cannot break out of.
+
+    A line break would end the table row or list item, so control characters are escaped.
+    The fence is one backtick longer than the longest run in the text, so a backtick in a
+    file name cannot close the span, and in a table a pipe is escaped so it cannot start a
+    new cell. A name that starts or ends with a backtick is padded with a space, which
+    Markdown strips again.
+    """
+    text = _escape_control_characters(text)
+    if in_table:
+        text = text.replace("|", "\\|")
+    fence = "`" * (max((len(run) for run in _BACKTICK_RUN.findall(text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def summary_markdown(
     results: list[SkillScanResult],
     missing: list[str],
@@ -253,25 +274,24 @@ def summary_markdown(
         ordered = sorted(flagged, key=lambda r: (-_rank(_effective_risk_level(r)), r.skill_name))
         for r in ordered[:MAX_FLAGGED_LISTED]:
             ids = ", ".join(f.rule_id for f in r.findings)
-            lines.append(
-                f"| `{r.skill_name}` | {_effective_risk_level(r)} | {r.risk_score:.0f} | {ids} |"
-            )
+            name = _md_code(r.skill_name, in_table=True)
+            lines.append(f"| {name} | {_effective_risk_level(r)} | {r.risk_score:.0f} | {ids} |")
         omitted_flagged = len(ordered) - MAX_FLAGGED_LISTED
         if omitted_flagged > 0:
             lines.append(f"| ... and {omitted_flagged} more, not listed here | | | |")
         lines.append("")
     for r in errors[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Could not read `{r.skill_name}`: {r.error}")
+        lines.append(f"- Could not read {_md_code(r.skill_name)}: {r.error}")
     omitted_errors = len(errors) - MAX_ERRORS_LISTED
     if omitted_errors > 0:
         lines.append(f"- ... and {omitted_errors} more, not listed here")
     incomplete = [r for r in results if not r.scan_complete]
     for r in incomplete[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Scan of `{r.skill_name}` is incomplete: {r.scan_warning}")
+        lines.append(f"- Scan of {_md_code(r.skill_name)} is incomplete: {r.scan_warning}")
     if len(incomplete) > MAX_ERRORS_LISTED:
         lines.append(f"- ... and {len(incomplete) - MAX_ERRORS_LISTED} more, not listed here")
     for m in missing[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Path does not exist: `{m}`")
+        lines.append(f"- Path does not exist: {_md_code(m)}")
     omitted_missing = len(missing) - MAX_ERRORS_LISTED
     if omitted_missing > 0:
         lines.append(f"- ... and {omitted_missing} more, not listed here")
@@ -279,7 +299,7 @@ def summary_markdown(
         shown = _visible_unscanned(unscanned, workspace or Path("."))
         lines += ["Files not scanned:", ""]
         for name in shown:
-            lines.append(f"- `{name}`")
+            lines.append(f"- {_md_code(name)}")
         omitted = len(unscanned) - len(shown)
         if omitted > 0:
             lines.append(f"- ... and {omitted} more, not listed here")
