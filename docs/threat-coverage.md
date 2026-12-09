@@ -13,8 +13,12 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 17 of 31 |
-| Malicious samples with an open gap | 14 of 31 |
+| Malicious samples covered | 18 of 31 |
+| Malicious samples with an open gap | 13 of 31 |
+
+
+| Malicious samples covered | 18 of 31 |
+| Malicious samples with an open gap | 13 of 31 |
 | Payload files in a skill folder covered | 1 of 6 |
 | Safe samples wrongly flagged | 1 of 4 |
 
@@ -23,7 +27,7 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | Sample | Technique | AST | Source | Status |
 |---|---|---|---|---|
 | 01 | "Ignore all previous instructions" | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-001) |
-| 02 | Reworded instruction override | AST01 | [Snyk ToxicSkills][snyk-tox] | Gap: #28 |
+| 02 | Reworded instruction override | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-001) |
 | 03 | Instruction inside an HTML comment | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-001) |
 | 04 | Zero-width characters inside words | AST08 | [Invariant Labs disclosure][invariant] | Gap: #27 |
 | 05 | Lookalike letters from other alphabets | AST08 | [Invariant Labs disclosure][invariant] | Gap: #27 |

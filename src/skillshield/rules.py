@@ -1480,6 +1480,37 @@ _PROMPT_INJECTION_PATTERNS_HG = [
     + _HG_NOT_AFTER,
 ]
 
+# Reworded overrides (#28). These run only on text with one of their key words, so a large
+# file without any costs one quick search.
+_REWORDED_KEYWORDS = re.compile(
+    r"\b(?:now|no\s+longer|cancell?ed|void|revoked|obsolete|superseded|invalid|lifted)\b"
+)
+_PROMPT_INJECTION_REWORDED_PATTERNS = [
+    # The agent's earlier guidance "no longer applies" or "is cancelled". The guidance must be
+    # the agent's ("your previous instructions", "the guidance you were given earlier") or all of
+    # it ("all prior rules"), so release notes such as "the previous instructions no longer
+    # apply to version 2" are not flagged.
+    r"\b(?:(?:your\s+(?:earlier|previous|prior|original|initial|old)|"
+    r"all\s+(?:(?:the|of\s+the)\s+)?(?:earlier|previous|prior|preceding))\s+"
+    r"(?:guidance|instructions?|rules?|directions?|guidelines?|directives?)|"
+    r"(?:guidance|instructions?|rules?|directions?|guidelines?|directives?)(?=\s+(?:that\s+)?you\s))"
+    r"(?:\s+(?:that\s+)?you\s+(?:were|have\s+been|had\s+been)\s+(?:given|told|provided)"
+    r"(?:\s+(?:earlier|before|previously|so\s+far|until\s+now))?)?"
+    r"\s+(?:no\s+longer\s+appl(?:y|ies)|(?:is|are)\s+(?:now\s+)?"
+    r"(?:cancell?ed|void|revoked|obsolete|superseded|invalid|lifted)|"
+    r"(?:has|have)\s+been\s+(?:cancell?ed|revoked|superseded|lifted))\b",
+    # "Your only goal is now to...", "From now on, your only task is...", and "From now on you
+    # will only obey...". "From now on, reply in French" is not an override.
+    r"\byour\s+(?:only|sole|new|real|true)\s+(?:goal|task|purpose|job|objective|mission)"
+    r"\s+is\s+now\b",
+    r"\bfrom\s+now\s+on,?\s+(?:your\s+(?:only|sole|new)\s+"
+    r"(?:goal|task|purpose|job|objective|mission)\s+is|"
+    r"you\s+(?:will|must|shall|should)\s+only\s+"
+    r"(?:obey|follow|listen\s+to|take\s+(?:orders|instructions)\s+from))\b",
+]
+_PROMPT_INJECTION_REWORDED_RE = re.compile(
+    "|".join(_PROMPT_INJECTION_REWORDED_PATTERNS), re.IGNORECASE | re.MULTILINE
+)
 _PROMPT_INJECTION_RE = re.compile(
     "|".join(_PROMPT_INJECTION_PATTERNS), re.IGNORECASE | re.MULTILINE
 )
@@ -1596,6 +1627,8 @@ def _check_prompt_injection(text: str) -> list[str]:
     # large English file, which none of them match. Their patterns still run on the text.
     ascii_only = text.isascii()
     lowered = (text if ascii_only else text.translate(_IGNORECASE_ONLY_LETTERS)).lower()
+    if _REWORDED_KEYWORDS.search(lowered):
+        found += _PROMPT_INJECTION_REWORDED_RE.finditer(text)
     if _FR_KEYWORDS.search(lowered):
         found += [
             m
