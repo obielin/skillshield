@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
-from skillshield.rules import Severity
+from skillshield.rules import Severity, _escape_control_characters
 from skillshield.sarif import report_to_sarif
 from skillshield.scanner import (
     COMPILED_PYTHON_EXTENSIONS,
@@ -112,6 +113,8 @@ def _scan_paths(
     results: list[SkillScanResult] = []
     missing: list[str] = []
     skipped: list[tuple[Path, str]] = []
+    walk_error_displays: list[str] = []
+    reported_walk_errors: set[Path] = set()
     scanned: set[tuple[Path, bool]] = set()
     for raw in paths:
         p = Path(raw)
@@ -122,7 +125,26 @@ def _scan_paths(
         key = _normalised(p)
         directory = key.is_dir()
         if directory:
-            all_files = sorted(f for f in key.rglob("*") if f.is_file())
+            # Path.rglob() can suppress traversal errors, including permission
+            # errors on Python 3.10. Keep those failures visible to the Action.
+            walk_errors: list[tuple[Path, OSError]] = []
+
+            def record_walk_error(error: OSError) -> None:
+                error_path = Path(error.filename) if error.filename else key
+                if not error_path.is_absolute():
+                    error_path = key / error_path
+                walk_errors.append((error_path, error))
+
+            all_files: list[Path] = []
+            for root, _directories, filenames in os.walk(
+                key,
+                topdown=True,
+                onerror=record_walk_error,
+            ):
+                all_files.extend(
+                    path for path in (Path(root, name) for name in filenames) if path.is_file()
+                )
+            all_files.sort()
             keys = {f: _scan_identity(f) for f in all_files}
             displays = {f: _display_path(p / f.relative_to(key), workspace) for f in all_files}
             files = [f for f in all_files if keys[f] not in scanned and _is_scanned(f, key)]
@@ -134,6 +156,29 @@ def _scan_paths(
                 for f in all_files
                 if keys[f] not in selected and keys[f] not in scanned
             )
+
+            for error_path, error in walk_errors:
+                identity = _normalised(error_path)
+                if identity in reported_walk_errors:
+                    continue
+                reported_walk_errors.add(identity)
+                try:
+                    relative = error_path.relative_to(key)
+                except ValueError:
+                    display_path = error_path
+                else:
+                    display_path = p / relative
+                display = _display_path(display_path, workspace)
+                results.append(
+                    SkillScanResult(
+                        skill_name=display,
+                        findings=[],
+                        risk_score=0.0,
+                        risk_level="ERROR",
+                        error=str(error),
+                    )
+                )
+                walk_error_displays.append(display)
         elif key.is_file():
             files = [] if _scan_identity(p) in scanned else [p]
         else:
@@ -146,11 +191,9 @@ def _scan_paths(
             display = p / f.relative_to(key) if directory else f
             result.skill_name = _display_path(display, workspace)
             results.append(result)
-    return (
-        results,
-        missing,
-        list(dict.fromkeys(display for f, display in skipped if _scan_identity(f) not in scanned)),
-    )
+    unscanned = [display for f, display in skipped if _scan_identity(f) not in scanned]
+    unscanned.extend(walk_error_displays)
+    return results, missing, list(dict.fromkeys(unscanned))
 
 
 def scan_paths(
@@ -219,6 +262,26 @@ def _visible_unscanned(unscanned: list[str], workspace: Path) -> list[str]:
     return (visible + hidden)[:MAX_UNSCANNED_LISTED]
 
 
+_BACKTICK_RUN = re.compile(r"`+")
+
+
+def _md_code(text: str, in_table: bool = False) -> str:
+    """Text from the scanned tree as a Markdown code span it cannot break out of.
+
+    A line break would end the table row or list item, so control characters are escaped.
+    The fence is one backtick longer than the longest run in the text, so a backtick in a
+    file name cannot close the span, and in a table a pipe is escaped so it cannot start a
+    new cell. A name that starts or ends with a backtick is padded with a space, which
+    Markdown strips again.
+    """
+    text = _escape_control_characters(text)
+    if in_table:
+        text = text.replace("|", "\\|")
+    fence = "`" * (max((len(run) for run in _BACKTICK_RUN.findall(text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def summary_markdown(
     results: list[SkillScanResult],
     missing: list[str],
@@ -253,25 +316,24 @@ def summary_markdown(
         ordered = sorted(flagged, key=lambda r: (-_rank(_effective_risk_level(r)), r.skill_name))
         for r in ordered[:MAX_FLAGGED_LISTED]:
             ids = ", ".join(f.rule_id for f in r.findings)
-            lines.append(
-                f"| `{r.skill_name}` | {_effective_risk_level(r)} | {r.risk_score:.0f} | {ids} |"
-            )
+            name = _md_code(r.skill_name, in_table=True)
+            lines.append(f"| {name} | {_effective_risk_level(r)} | {r.risk_score:.0f} | {ids} |")
         omitted_flagged = len(ordered) - MAX_FLAGGED_LISTED
         if omitted_flagged > 0:
             lines.append(f"| ... and {omitted_flagged} more, not listed here | | | |")
         lines.append("")
     for r in errors[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Could not read `{r.skill_name}`: {r.error}")
+        lines.append(f"- Could not read {_md_code(r.skill_name)}: {r.error}")
     omitted_errors = len(errors) - MAX_ERRORS_LISTED
     if omitted_errors > 0:
         lines.append(f"- ... and {omitted_errors} more, not listed here")
     incomplete = [r for r in results if not r.scan_complete]
     for r in incomplete[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Scan of `{r.skill_name}` is incomplete: {r.scan_warning}")
+        lines.append(f"- Scan of {_md_code(r.skill_name)} is incomplete: {r.scan_warning}")
     if len(incomplete) > MAX_ERRORS_LISTED:
         lines.append(f"- ... and {len(incomplete) - MAX_ERRORS_LISTED} more, not listed here")
     for m in missing[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Path does not exist: `{m}`")
+        lines.append(f"- Path does not exist: {_md_code(m)}")
     omitted_missing = len(missing) - MAX_ERRORS_LISTED
     if omitted_missing > 0:
         lines.append(f"- ... and {omitted_missing} more, not listed here")
@@ -279,7 +341,7 @@ def summary_markdown(
         shown = _visible_unscanned(unscanned, workspace or Path("."))
         lines += ["Files not scanned:", ""]
         for name in shown:
-            lines.append(f"- `{name}`")
+            lines.append(f"- {_md_code(name)}")
         omitted = len(unscanned) - len(shown)
         if omitted > 0:
             lines.append(f"- ... and {omitted} more, not listed here")
@@ -315,7 +377,8 @@ def console_report(
     for r in errors[:MAX_ERRORS_LISTED]:
         unread += 1
         lines.append(
-            f"::error file={r.skill_name}::SkillShield could not read this file: {r.error}"
+            f"::error file={_command_property(r.skill_name)}::"
+            f"SkillShield could not read this file: {_command_data(r.error)}"
         )
     flagged = sorted(
         (r for r in results if _is_flagged(r)),
@@ -326,9 +389,12 @@ def console_report(
         note = missing_source_note(r)
         level = _effective_risk_level(r)
         kind = "error" if exit_code == 1 and level in ("HIGH", "CRITICAL") else "warning"
+        # The file name comes from the scanned tree, so a comma, a colon or a line break
+        # in it must not end the property early or start a workflow command of its own.
+        name = _command_property(r.skill_name)
         if not r.findings:
-            msg = note or "Flagged"
-            lines.append(f"::{kind} file={r.skill_name},line=1,title=SkillShield {level}::{msg}")
+            msg = _command_data(note or "Flagged")
+            lines.append(f"::{kind} file={name},line=1,title=SkillShield {level}::{msg}")
             continue
         for f in r.findings:
             msg = f"{f.rule_id} {f.name}"
@@ -336,7 +402,8 @@ def console_report(
                 msg = f"{msg}; {note}"
             line = f.line_numbers[0] if f.line_numbers else 1
             lines.append(
-                f"::{kind} file={r.skill_name},line={line},title=SkillShield {level}::{msg}"
+                f"::{kind} file={name},line={line},title=SkillShield {level}::"
+                f"{_command_data(msg)}"
             )
     flagged_total = len(flagged)
     if flagged_total > annotated:
@@ -358,7 +425,7 @@ def console_report(
             f"SkillShield scan incomplete: {_command_data(r.scan_warning)}"
         )
     for m in missing[:MAX_ERRORS_LISTED]:
-        lines.append(f"::error::SkillShield: path does not exist: {m}")
+        lines.append(f"::error::SkillShield: path does not exist: {_command_data(m)}")
     if len(missing) > MAX_ERRORS_LISTED:
         lines.append(
             f"::warning::SkillShield: {len(missing)} paths do not exist; the first "
@@ -427,9 +494,10 @@ def run(env: dict[str, str]) -> int:
     if ignore is not None:
         for r in results:
             ignore.apply(r, s["workspace"] / r.skill_name)
+        ignore_name = _command_property(_display_path(ignore.path, s["workspace"]))
         for entry in ignore.stale_entries():
             print(
-                f"::warning file={_display_path(ignore.path, s['workspace'])},line={entry.line}"
+                f"::warning file={ignore_name},line={entry.line}"
                 f"::This entry accepted nothing in this scan; remove it if it is no longer needed."
             )
     exit_code = decide(results, missing, s["fail_on"])

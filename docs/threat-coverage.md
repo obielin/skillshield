@@ -2,7 +2,7 @@
 
 This page lists the attack techniques that have been reported against AI agent skills in 2025 and 2026, and how far SkillShield covers each one. Every technique has a defanged sample in [`tests/fixtures/redteam/`](../tests/fixtures/redteam/) and a test in [`tests/test_redteam.py`](../tests/test_redteam.py), so this page and the test suite cannot drift apart: a technique marked as a gap here is an expected failure there.
 
-Status as of SkillShield 1.2.0 (October 2026) plus the unreleased changes on `main`:
+Status as of SkillShield 1.4.0 plus the unreleased changes on `main`:
 
 - **Covered**: the sample is flagged at the expected severity.
 - **Gap**: the sample is not flagged, or is flagged too low. The issue tracks the fix.

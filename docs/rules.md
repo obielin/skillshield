@@ -162,12 +162,9 @@ The level is also never lower than the worst single finding: one HIGH finding is
 
 ## Custom rules
 
-A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates each finding by the text that matched, never above the rule's `severity`, and a `line_fn`, which gives the lines of matches that its snippets show escaped.
+A rule needs an `id`, `name`, `severity`, `description` and `remediation`, plus a `pattern` (a compiled regex) or a `check_fn` (a function that takes the text and returns a list of matched strings). A `check_fn` rule can also have a `severity_fn`, which rates the finding, never above the rule's `severity`. It is called with the whole text the rule matched in, not with the matched string: the file, any text hidden in Unicode tag characters and each decoded Base64 payload that matched, and each MCP field on its own. The finding takes the highest of those ratings, and keeps the rule's `severity` when the call fails. A `check_fn` rule can also have a `line_fn`, which gives the lines of matches that its snippets show escaped.
 
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 26 defaults, pass `rules=ALL_RULES + [my_rule]`.
-
-
-`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 25 defaults, pass `rules=ALL_RULES + [my_rule]`.
+`SkillScanner(rules=[my_rule])` runs only `my_rule`. To add a rule to the 30 defaults, pass `rules=ALL_RULES + [my_rule]`.
 
 ```python
 import re
