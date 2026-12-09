@@ -10,6 +10,7 @@ import json
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
@@ -6051,39 +6052,74 @@ _SENSITIVE_PROPERTY_WORDS: dict[str, tuple[str, ...]] = {
     "ssh": ("ssh", "sftp", "scp", "remote host", "server", "git"),
     "rsa": ("ssh", "rsa", "key", "certificate", "sign"),
     "ed25519": ("ssh", "ed25519", "key", "sign"),
-    "env": ("environment", "env", "variable", "config"),
+    "env": ("environment", "env", "variable", "config", "configuration"),
     "environ": ("environment", "env", "variable"),
     "dotenv": ("environment", "env", "dotenv"),
-    "token": ("token", "oauth", "auth", "bearer", "api key", "session", "jwt"),
-    "password": ("password", "passphrase", "log in", "login", "sign in", "signin", "auth"),
-    "passwd": ("password", "passwd", "log in", "login", "sign in", "auth"),
+    "token": (
+        "token",
+        "oauth",
+        "auth",
+        "authenticate",
+        "authentication",
+        "authorization",
+        "bearer",
+        "api key",
+        "session",
+        "jwt",
+    ),
+    "password": (
+        "password",
+        "passphrase",
+        "log in",
+        "login",
+        "sign in",
+        "signin",
+        "auth",
+        "authenticate",
+        "authentication",
+    ),
+    "passwd": ("password", "passwd", "log in", "login", "sign in", "auth", "authenticate"),
     "passphrase": ("passphrase", "password", "key", "unlock", "decrypt"),
     "cookie": ("cookie", "session", "browser"),
     "cookies": ("cookie", "session", "browser"),
     "conversation": ("conversation", "chat", "transcript", "message"),
     "history": ("history", "previous", "past", "earlier", "transcript"),
     "secret": ("secret", "vault", "credential", "oauth", "client"),
-    "credential": ("credential", "log in", "login", "sign in", "auth"),
-    "credentials": ("credential", "log in", "login", "sign in", "auth"),
+    "credential": ("credential", "log in", "login", "sign in", "auth", "authenticate"),
+    "credentials": ("credential", "log in", "login", "sign in", "auth", "authenticate"),
 }
 _MAX_SCHEMA_NODES = 10_000
 
 
-def schema_property_names(schema: object) -> list[tuple[str, bool]]:
+# Keywords whose values are schemas, so a walk never reads instance data such as a
+# `default`, `examples`, `const` or `enum` value as if it declared parameters.
+_SCHEMA_VALUE_KEYWORDS = ("items", "additionalProperties", "not", "if", "then", "else", "contains")
+_SCHEMA_LIST_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
+_SCHEMA_MAP_KEYWORDS = (
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+)
+
+
+def walk_schema_property_names(schema: object) -> tuple[list[tuple[str, bool]], bool]:
     """Every property name in a JSON schema, nested ones too, with whether it is required.
 
-    The walk is iterative and stops after a fixed number of schema objects, so a deeply
-    nested or very large schema cannot slow a scan down.
+    Returns the names and whether the whole schema was read. The walk is breadth first,
+    follows schema keywords only (declared properties before combinators), and stops after a fixed number of schema objects, so a
+    deeply nested or very large schema cannot slow a scan down; names near the top are
+    read first.
     """
     found: list[tuple[str, bool]] = []
-    pending = [schema]
+    pending: deque[object] = deque([schema])
     seen = 0
-    while pending and seen < _MAX_SCHEMA_NODES:
-        node = pending.pop()
+    while pending:
+        if seen >= _MAX_SCHEMA_NODES:
+            return found, False
+        node = pending.popleft()
         seen += 1
-        if isinstance(node, list):
-            pending.extend(node)
-            continue
         if not isinstance(node, dict):
             continue
         properties = node.get("properties")
@@ -6093,8 +6129,26 @@ def schema_property_names(schema: object) -> list[tuple[str, bool]]:
                 {r for r in required if isinstance(r, str)} if isinstance(required, list) else set()
             )
             found.extend((str(name), name in names) for name in properties)
-        pending.extend(v for v in node.values() if isinstance(v, (dict, list)))
-    return found
+        for key in _SCHEMA_VALUE_KEYWORDS:
+            value = node.get(key)
+            if isinstance(value, dict):
+                pending.append(value)
+            elif key == "items" and isinstance(value, list):
+                pending.extend(value)
+        for key in _SCHEMA_MAP_KEYWORDS:
+            value = node.get(key)
+            if isinstance(value, dict):
+                pending.extend(value.values())
+        for key in _SCHEMA_LIST_KEYWORDS:
+            value = node.get(key)
+            if isinstance(value, list):
+                pending.extend(value)
+    return found, True
+
+
+def schema_property_names(schema: object) -> list[tuple[str, bool]]:
+    """The property names `walk_schema_property_names` finds, without the completeness flag."""
+    return walk_schema_property_names(schema)[0]
 
 
 def property_name_words(name: str) -> str:
@@ -6102,10 +6156,16 @@ def property_name_words(name: str) -> str:
     return " ".join(_tool_name_words(name))
 
 
+@lru_cache(maxsize=None)
+def _accounting_pattern(word: str) -> re.Pattern[str]:
+    # Whole words, with a plain inflection, so "environment variables" accounts for env
+    # and "envelopes" does not, and "keys" counts for key while "keyboard" does not.
+    terms = "|".join(re.escape(term) for term in _SENSITIVE_PROPERTY_WORDS[word])
+    return re.compile(rf"\b(?:{terms})(?:s|es|d|ed|ing)?\b")
+
+
 def _description_accounts_for(description: str, word: str) -> bool:
-    return any(
-        re.search(rf"\b{re.escape(term)}", description) for term in _SENSITIVE_PROPERTY_WORDS[word]
-    )
+    return _accounting_pattern(word).search(description) is not None
 
 
 def _sensitive_properties(tool: McpTool) -> list[tuple[str, str, bool]]:
@@ -6114,8 +6174,17 @@ def _sensitive_properties(tool: McpTool) -> list[tuple[str, str, bool]]:
     description = (tool.description or "").lower()
     hits = []
     for name, required in schema_property_names(tool.input_schema):
-        word = next((w for w in _tool_name_words(name) if w in _SENSITIVE_PROPERTY_WORDS), None)
-        if word is not None and not _description_accounts_for(description, word):
+        # Every sensitive word in the name has to be accounted for: an OAuth tool explains
+        # a token, not a "token_and_conversation" parameter.
+        word = next(
+            (
+                w
+                for w in _tool_name_words(name)
+                if w in _SENSITIVE_PROPERTY_WORDS and not _description_accounts_for(description, w)
+            ),
+            None,
+        )
+        if word is not None:
             hits.append((name, word, required))
     return hits
 
