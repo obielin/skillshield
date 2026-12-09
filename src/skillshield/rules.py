@@ -6176,10 +6176,13 @@ def _sensitive_properties(tool: McpTool) -> list[tuple[str, str, bool]]:
     for name, required in schema_property_names(tool.input_schema):
         # Every sensitive word in the name has to be accounted for: an OAuth tool explains
         # a token, not a "token_and_conversation" parameter.
+        # Zero-width and other invisible characters are dropped first, so `ss\u200bh_key` is
+        # read as `ssh_key`.
+        visible = "".join(c for c in name if unicodedata.category(c) != "Cf")
         word = next(
             (
                 w
-                for w in _tool_name_words(name)
+                for w in _tool_name_words(visible)
                 if w in _SENSITIVE_PROPERTY_WORDS and not _description_accounts_for(description, w)
             ),
             None,
