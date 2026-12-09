@@ -170,7 +170,7 @@ SG-001 to SG-019 and SG-021 to SG-028 read skill files of any kind. SG-101 to SG
 ## Documentation
 
 - [Using SkillShield](docs/usage.md): every command and option, GitHub URL scans, installed skills, exit codes and the Python API
-- [Rules and scoring](docs/rules.md): what each rule looks for, the OWASP mapping, how the risk score is worked out, and custom rules
+- [Rules and scoring](docs/rules.md): what each rule looks for, the OWASP and MITRE ATLAS mappings, how the risk score is worked out, and custom rules
 - [Scanning MCP servers](docs/mcp.md): how a saved tool listing is read
 - [Output formats](docs/output.md): text, JSON and SARIF, field by field
 - [Running in CI](docs/ci.md): the GitHub Action, code scanning and other CI systems
@@ -216,6 +216,8 @@ pytest
 3. OWASP Agentic Skills Top 10. <https://owasp.org/www-project-agentic-skills-top-10/> · [Risk list on GitHub](https://github.com/OWASP/www-project-agentic-skills-top-10)
 4. EU AI Act, Article 50: Transparency obligations for providers and deployers of certain AI systems. <https://artificialintelligenceact.eu/article/50/>
 5. OWASP GenAI Security Project, OWASP Top 10 for Agentic Applications for 2026, 9 December 2025. <https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/>
+6. OWASP MCP Top 10 (2025 beta v0.1). <https://owasp.org/www-project-mcp-top-10/> · [Specification on GitHub](https://github.com/OWASP/www-project-mcp-top-10)
+7. MITRE ATLAS (Adversarial Threat Landscape for Artificial-Intelligence Systems, v5.6.0). <https://atlas.mitre.org/> · [ATLAS Data on GitHub](https://github.com/mitre-atlas/atlas-data)
 
 ---
 

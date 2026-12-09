@@ -126,6 +126,15 @@ class TestRuleDescriptors:
         rules = {r["id"]: r for r in self._rules()}
         assert rules["SG-012"]["defaultConfiguration"]["level"] == "warning"
 
+    def test_rules_include_owasp_mcp_and_mitre_atlas_tags(self):
+        rules = {r["id"]: r for r in self._rules()}
+        sg101_tags = rules["SG-101"]["properties"]["tags"]
+        assert "owasp-mcp07" in sg101_tags
+        assert any(t.startswith("atlas-aml.t") for t in sg101_tags)
+        sg001_tags = rules["SG-001"]["properties"]["tags"]
+        assert "owasp-mcp03" in sg001_tags
+        assert "atlas-aml.t0051" in sg001_tags
+
 
 # ── SARIF results ──────────────────────────────────────────────
 
