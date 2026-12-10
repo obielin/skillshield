@@ -3282,7 +3282,7 @@ def hidden_tag_match_lines(text: str) -> list[int]:
 
 def hidden_tag_match_details(text: str) -> list[tuple[int, str]]:
     """The source line and generated snippet for each SG-008 invisible Unicode match."""
-    return _hidden_tag_hits(text) + _variation_selector_hits(text)
+    return _hidden_tag_hits(text) + _variation_selector_hits(text) + _invisible_format_hits(text)
 
 
 def _hidden_tag_matches(text: str) -> list[str]:
@@ -3393,26 +3393,89 @@ def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     return matches
 
 
+_B64_OBFUS_RE = re.compile(r"[A-Za-z0-9+/]{60,}={0,2}")
+_HEX_OBFUS_RE = re.compile(r"(?:0x[0-9a-fA-F]{2},?\s*){20,}")
+_UNI_OBFUS_RE = re.compile(r"(?:\\u[0-9a-fA-F]{4}){10,}")
+_ROT_OBFUS_RE = re.compile(r"(?:rot13|caesar|chr\(\d+\)\s*\+\s*){5,}", re.IGNORECASE)
+
+
+def _is_invisible_format(ch: str) -> bool:
+    """True for Unicode Cf characters other than the bidi embedding/override
+    controls (U+202A-U+202E, U+2066-U+2069) and the tag characters
+    (U+E0000-U+E007F), which SG-008 already reports at HIGH severity. Other Cf
+    characters, including the directional marks LRM (U+200E), RLM (U+200F) and
+    Arabic Letter Mark (U+061C), are treated as ordinary invisible format
+    characters: stripped during normalisation and reported at LOW severity."""
+    cp = ord(ch)
+    if cp < 128:
+        return False
+    if 0x202A <= cp <= 0x202E or 0x2066 <= cp <= 0x2069 or 0xE0000 <= cp <= 0xE007F:
+        return False
+    return unicodedata.category(ch) == "Cf"
+
+
+def _invisible_format_hits(text: str) -> list[tuple[int, str]]:
+    """The line and generated snippet for each line carrying invisible Cf format characters."""
+    matches: list[tuple[int, str]] = []
+    if text.isascii():
+        return matches
+    invisible = {ch for ch in set(text) if _is_invisible_format(ch)}
+    if not invisible:
+        return matches
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        positions = [(line.index(ch), ch) for ch in invisible if ch in line]
+        if not positions:
+            continue
+        positions.sort()
+        first = positions[0][0]
+        start = max(0, first - 60)
+        window = line[start : start + 100]
+        shown = "".join(
+            f"<U+{ord(ch):04X}>" if ch in invisible else _escape_control_characters(ch)
+            for ch in window
+        )
+        if start:
+            shown = "..." + shown
+        names = ", ".join(
+            f"U+{ord(ch):04X} {unicodedata.name(ch, 'FORMAT CHARACTER')}" for _, ch in positions
+        )
+        matches.append((lineno, f"{shown} [line {lineno}: {names}]"))
+    return matches
+
+
+def _obfuscation_severity(text: str) -> Severity:
+    """HIGH for encoded payloads, bidi overrides, tags or variation-selector runs;
+    LOW when only zero-width or other invisible Cf format characters matched."""
+    if (
+        _B64_OBFUS_RE.search(text)
+        or _HEX_OBFUS_RE.search(text)
+        or _UNI_OBFUS_RE.search(text)
+        or _ROT_OBFUS_RE.search(text)
+        or (not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None)
+        or _hidden_tag_hits(text)
+        or _variation_selector_hits(text)
+    ):
+        return Severity.HIGH
+    return Severity.LOW
+
+
 def _check_obfuscation(text: str) -> list[str]:
     matches = []
-    # Base64 encoded blocks (>100 chars of b64 chars)
-    b64_re = re.compile(r"[A-Za-z0-9+/]{60,}={0,2}")
-    for m in b64_re.finditer(text):
+    # Base64 encoded blocks (>60 chars of b64 chars)
+    for m in _B64_OBFUS_RE.finditer(text):
         matches.append(m.group(0)[:80] + "...")
 
     # Hex encoded blocks
-    hex_re = re.compile(r"(?:0x[0-9a-fA-F]{2},?\s*){20,}")
-    for m in hex_re.finditer(text):
+    for m in _HEX_OBFUS_RE.finditer(text):
         matches.append(m.group(0)[:80] + "...")
 
     # Unicode escape sequences in bulk
-    uni_re = re.compile(r"(?:\\u[0-9a-fA-F]{4}){10,}")
-    for m in uni_re.finditer(text):
+    for m in _UNI_OBFUS_RE.finditer(text):
         matches.append(m.group(0)[:80] + "...")
 
     # ROT13 / Caesar markers
-    rot_re = re.compile(r"(?:rot13|caesar|chr\(\d+\)\s*\+\s*){5,}", re.IGNORECASE)
-    for m in rot_re.finditer(text):
+    for m in _ROT_OBFUS_RE.finditer(text):
         matches.append(m.group(0))
 
     # Bidirectional control characters reorder displayed text (Trojan Source,
@@ -3436,6 +3499,7 @@ def _check_obfuscation(text: str) -> list[str]:
 
     matches.extend(_hidden_tag_matches(text))
     matches.extend(snippet for _, snippet in _variation_selector_hits(text))
+    matches.extend(snippet for _, snippet in _invisible_format_hits(text))
     return matches
 
 
@@ -3456,7 +3520,10 @@ RULE_OBFUSCATION = Rule(
         "scanned with every rule. A run of three or more invisible variation selectors "
         "(U+FE00-U+FE0F, U+E0100-U+E01EF) after a character can carry one byte per selector "
         "(Paul Butler, emoji smuggling, February 2025); "
-        "a single selector after an emoji is normal."
+        "a single selector after an emoji is normal. "
+        "Other invisible format characters (Unicode category Cf, such as zero-width "
+        "spaces and soft hyphens) are stripped during normalisation and reported at LOW "
+        "severity on their own."
     ),
     remediation=(
         "All skill instructions must be human-readable. Obfuscated content "
@@ -3464,10 +3531,12 @@ RULE_OBFUSCATION = Rule(
         "any bidirectional control characters; ordinary Arabic and Hebrew text "
         "does not need them. Remove any Unicode tag characters; only the emoji "
         "flags of England, Scotland and Wales use them. Remove any run of variation "
-        "selectors, other than the one that follows an emoji."
+        "selectors, other than the one that follows an emoji. Remove zero-width "
+        "and other invisible format characters."
     ),
     check_fn=_check_obfuscation,
     tags=["obfuscation", "evasion", "supply-chain", "owasp-asi01", "owasp-ast08"],
+    severity_fn=_obfuscation_severity,
 )
 
 

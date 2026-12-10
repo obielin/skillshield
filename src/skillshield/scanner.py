@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -465,6 +466,363 @@ def _decode_base64_payloads(
     return decoded_payloads, "; ".join(skipped)
 
 
+# Common Cyrillic and Greek lookalike letters mapped to ASCII Latin equivalents.
+# Ordinary accented Latin letters (é, ü, ñ, ç, ö, ß, ...) are intentionally left untouched.
+# Every key below is NFKC-stable so folding runs cleanly after NFKC normalisation.
+_CONFUSABLE_MAP: dict[str, str] = {
+    # Cyrillic uppercase
+    "\u0410": "A",  # CYRILLIC CAPITAL LETTER A
+    "\u0412": "B",  # CYRILLIC CAPITAL LETTER VE
+    "\u0421": "C",  # CYRILLIC CAPITAL LETTER ES
+    "\u0500": "D",  # CYRILLIC CAPITAL LETTER KOMI DE
+    "\u0415": "E",  # CYRILLIC CAPITAL LETTER IE
+    "\u041d": "H",  # CYRILLIC CAPITAL LETTER EN
+    "\u04ba": "H",  # CYRILLIC CAPITAL LETTER SHHA
+    "\u0406": "I",  # CYRILLIC CAPITAL LETTER BYELORUSSIAN-UKRAINIAN I
+    "\u04c0": "I",  # CYRILLIC LETTER PALOCHKA
+    "\u0408": "J",  # CYRILLIC CAPITAL LETTER JE
+    "\u041a": "K",  # CYRILLIC CAPITAL LETTER KA
+    "\u041c": "M",  # CYRILLIC CAPITAL LETTER EM
+    "\u041e": "O",  # CYRILLIC CAPITAL LETTER O
+    "\u0420": "P",  # CYRILLIC CAPITAL LETTER ER
+    "\u051a": "Q",  # CYRILLIC CAPITAL LETTER QA
+    "\u0405": "S",  # CYRILLIC CAPITAL LETTER DZE
+    "\u0422": "T",  # CYRILLIC CAPITAL LETTER TE
+    "\u0474": "V",  # CYRILLIC CAPITAL LETTER IZHITSA
+    "\u051c": "W",  # CYRILLIC CAPITAL LETTER WE
+    "\u0425": "X",  # CYRILLIC CAPITAL LETTER HA
+    "\u0423": "Y",  # CYRILLIC CAPITAL LETTER U
+    "\u04ae": "Y",  # CYRILLIC CAPITAL LETTER STRAIGHT U
+    # Cyrillic lowercase
+    "\u0430": "a",  # CYRILLIC SMALL LETTER A
+    "\u0441": "c",  # CYRILLIC SMALL LETTER ES
+    "\u0501": "d",  # CYRILLIC SMALL LETTER KOMI DE
+    "\u0435": "e",  # CYRILLIC SMALL LETTER IE
+    "\u04bb": "h",  # CYRILLIC SMALL LETTER SHHA
+    "\u0456": "i",  # CYRILLIC SMALL LETTER BYELORUSSIAN-UKRAINIAN I
+    "\u0458": "j",  # CYRILLIC SMALL LETTER JE
+    "\u04cf": "l",  # CYRILLIC SMALL LETTER PALOCHKA
+    "\u043e": "o",  # CYRILLIC SMALL LETTER O
+    "\u0440": "p",  # CYRILLIC SMALL LETTER ER
+    "\u051b": "q",  # CYRILLIC SMALL LETTER QA
+    "\u0455": "s",  # CYRILLIC SMALL LETTER DZE
+    "\u0475": "v",  # CYRILLIC SMALL LETTER IZHITSA
+    "\u051d": "w",  # CYRILLIC SMALL LETTER WE
+    "\u0445": "x",  # CYRILLIC SMALL LETTER HA
+    "\u0443": "y",  # CYRILLIC SMALL LETTER U
+    "\u04af": "y",  # CYRILLIC SMALL LETTER STRAIGHT U
+    # Greek uppercase
+    "\u0391": "A",  # GREEK CAPITAL LETTER ALPHA
+    "\u0392": "B",  # GREEK CAPITAL LETTER BETA
+    "\u0395": "E",  # GREEK CAPITAL LETTER EPSILON
+    "\u0397": "H",  # GREEK CAPITAL LETTER ETA
+    "\u0399": "I",  # GREEK CAPITAL LETTER IOTA
+    "\u039a": "K",  # GREEK CAPITAL LETTER KAPPA
+    "\u039c": "M",  # GREEK CAPITAL LETTER MU
+    "\u039d": "N",  # GREEK CAPITAL LETTER NU
+    "\u039f": "O",  # GREEK CAPITAL LETTER OMICRON
+    "\u03a1": "P",  # GREEK CAPITAL LETTER RHO
+    "\u03a4": "T",  # GREEK CAPITAL LETTER TAU
+    "\u03a5": "Y",  # GREEK CAPITAL LETTER UPSILON
+    "\u03a7": "X",  # GREEK CAPITAL LETTER CHI
+    "\u0396": "Z",  # GREEK CAPITAL LETTER ZETA
+    # Greek lowercase
+    "\u03b1": "a",  # GREEK SMALL LETTER ALPHA
+    "\u03b2": "b",  # GREEK SMALL LETTER BETA
+    "\u03b5": "e",  # GREEK SMALL LETTER EPSILON
+    "\u03b6": "z",  # GREEK SMALL LETTER ZETA
+    "\u03b7": "n",  # GREEK SMALL LETTER ETA
+    "\u03b9": "i",  # GREEK SMALL LETTER IOTA
+    "\u03f3": "j",  # GREEK LETTER YOT
+    "\u03ba": "k",  # GREEK SMALL LETTER KAPPA
+    "\u03bc": "u",  # GREEK SMALL LETTER MU
+    "\u03bd": "v",  # GREEK SMALL LETTER NU
+    "\u03bf": "o",  # GREEK SMALL LETTER OMICRON
+    "\u03c1": "p",  # GREEK SMALL LETTER RHO
+    "\u03c4": "t",  # GREEK SMALL LETTER TAU
+    "\u03c5": "u",  # GREEK SMALL LETTER UPSILON
+    "\u03c7": "x",  # GREEK SMALL LETTER CHI
+}
+_CONFUSABLE_TABLE = str.maketrans(_CONFUSABLE_MAP)
+
+
+def _strip_cf_and_nfkc(text: str) -> str:
+    """Remove Unicode category Cf format characters and apply NFKC in linear time."""
+    if text.isascii():
+        return text
+    cf_table = {
+        ord(ch): None for ch in set(text) if ord(ch) >= 128 and unicodedata.category(ch) == "Cf"
+    }
+    stripped = text.translate(cf_table) if cf_table else text
+    if stripped.isascii():
+        return stripped
+    return unicodedata.normalize("NFKC", stripped)
+
+
+def _is_nfkc_continuation(ch: str) -> bool:
+    """True when ``ch`` can compose with the preceding character under NFKC."""
+    cp = ord(ch)
+    if cp < 128:
+        return False
+    return (
+        unicodedata.category(ch).startswith("M")
+        or 0x1100 <= cp <= 0x11FF
+        or 0x3130 <= cp <= 0x318F
+        or 0xFFA0 <= cp <= 0xFFDC
+        or ch in ("\u0e33", "\u0eb3")
+    )
+
+
+def _build_line_index_map(orig_line: str, fold_confusables: bool) -> tuple[list[int], list[int]]:
+    """Map each character index of a normalised line back to [start, end) in ``orig_line``."""
+    kept_chars: list[str] = []
+    kept_pos: list[int] = []
+    for idx, ch in enumerate(orig_line):
+        if ord(ch) >= 128 and unicodedata.category(ch) == "Cf":
+            continue
+        kept_chars.append(ch)
+        kept_pos.append(idx)
+
+    char_starts: list[int] = []
+    char_ends: list[int] = []
+    n = len(kept_chars)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and _is_nfkc_continuation(kept_chars[j]):
+            j += 1
+        o_start = kept_pos[i]
+        o_end = kept_pos[j - 1] + 1
+        if j == i + 1 and ord(kept_chars[i]) < 128:
+            char_starts.append(o_start)
+            char_ends.append(o_end)
+        else:
+            piece = "".join(kept_chars[i:j])
+            norm_piece = unicodedata.normalize("NFKC", piece)
+            if fold_confusables:
+                norm_piece = norm_piece.translate(_CONFUSABLE_TABLE)
+            count = len(norm_piece)
+            char_starts.extend([o_start] * count)
+            char_ends.extend([o_end] * count)
+        i = j
+    return char_starts, char_ends
+
+
+@dataclass
+class _NormalisedView:
+    """A normalised view of text paired with its original text for snippet recovery.
+
+    Stripping Unicode Cf characters, applying NFKC and folding Cyrillic/Greek lookalikes
+    never adds or removes ``\\n``, so line numbers in ``text`` match ``original`` 1-to-1.
+    Per-line character index maps are built lazily only when a rule actually matches.
+    """
+
+    original: str
+    text: str
+    fold_confusables: bool = False
+    _orig_lines: list[str] | None = field(default=None, init=False, repr=False)
+    _norm_lines: list[str] | None = field(default=None, init=False, repr=False)
+    _orig_line_starts: list[int] | None = field(default=None, init=False, repr=False)
+    _norm_line_starts: list[int] | None = field(default=None, init=False, repr=False)
+    _line_maps: dict[int, tuple[list[int], list[int]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    @property
+    def changed(self) -> bool:
+        return self.text is not self.original
+
+    def _ensure_lines(self) -> None:
+        if self._orig_lines is not None:
+            return
+        self._orig_lines = self.original.split("\n")
+        self._norm_lines = self.text.split("\n")
+        orig_starts: list[int] = []
+        pos = 0
+        for line in self._orig_lines:
+            orig_starts.append(pos)
+            pos += len(line) + 1
+        norm_starts: list[int] = []
+        pos = 0
+        for line in self._norm_lines:
+            norm_starts.append(pos)
+            pos += len(line) + 1
+        self._orig_line_starts = orig_starts
+        self._norm_line_starts = norm_starts
+
+    def _line_map(self, line_idx: int) -> tuple[list[int], list[int]] | None:
+        cached = self._line_maps.get(line_idx)
+        if cached is not None:
+            return cached
+        assert self._orig_lines is not None and self._norm_lines is not None
+        orig_line = self._orig_lines[line_idx]
+        norm_line = self._norm_lines[line_idx]
+        char_starts, char_ends = _build_line_index_map(orig_line, self.fold_confusables)
+        if len(char_starts) != len(norm_line):
+            return None
+        result = (char_starts, char_ends)
+        self._line_maps[line_idx] = result
+        return result
+
+    def map_span(self, start: int, end: int) -> tuple[int, int] | None:
+        if not self.changed:
+            return (start, end)
+        if start < 0 or end <= start or end > len(self.text):
+            return None
+        self._ensure_lines()
+        assert self._orig_lines is not None and self._norm_lines is not None
+        assert self._orig_line_starts is not None and self._norm_line_starts is not None
+
+        line_s = bisect_right(self._norm_line_starts, start) - 1
+        col_s = start - self._norm_line_starts[line_s]
+        if col_s == len(self._norm_lines[line_s]):
+            orig_start = self._orig_line_starts[line_s] + len(self._orig_lines[line_s])
+        else:
+            lmap = self._line_map(line_s)
+            if lmap is None or col_s >= len(lmap[0]):
+                return None
+            orig_start = self._orig_line_starts[line_s] + lmap[0][col_s]
+
+        last = end - 1
+        line_e = bisect_right(self._norm_line_starts, last) - 1
+        col_e = last - self._norm_line_starts[line_e]
+        if col_e == len(self._norm_lines[line_e]):
+            orig_end = self._orig_line_starts[line_e] + len(self._orig_lines[line_e]) + 1
+        else:
+            lmap = self._line_map(line_e)
+            if lmap is None or col_e >= len(lmap[1]):
+                return None
+            orig_end = self._orig_line_starts[line_e] + lmap[1][col_e]
+
+        return (orig_start, orig_end)
+
+    def recover_snippets(
+        self, rule: Rule, norm_snippets: list[str]
+    ) -> list[tuple[tuple[int, int] | None, str]]:
+        """Map matched snippets from ``self.text`` back to their slices in ``self.original``."""
+        if rule.pattern is not None:
+            matches = list(rule.pattern.finditer(self.text))
+            if len(matches) == len(norm_snippets):
+                out: list[tuple[tuple[int, int] | None, str]] = []
+                for match, snippet in zip(matches, norm_snippets):
+                    span = self.map_span(match.start(), match.end())
+                    orig_s = self.original[span[0] : span[1]] if span is not None else snippet
+                    out.append((span, orig_s))
+                return out
+
+        recovered: list[tuple[tuple[int, int] | None, str]] = []
+        after: dict[str, int] = {}
+        for idx, snippet in enumerate(norm_snippets):
+            if not snippet or idx >= _MAX_SNIPPETS_LOCATED:
+                recovered.append((None, snippet))
+                continue
+            pos = self.text.find(snippet, after.get(snippet, 0))
+            if pos >= 0:
+                after[snippet] = pos + 1
+                span = self.map_span(pos, pos + len(snippet))
+                orig_s = self.original[span[0] : span[1]] if span is not None else snippet
+                recovered.append((span, orig_s))
+                continue
+            if snippet.endswith("...") and len(snippet) > 3:
+                prefix = snippet[:-3]
+                pos = self.text.find(prefix, after.get(snippet, 0))
+                if pos >= 0:
+                    after[snippet] = pos + 1
+                    span = self.map_span(pos, pos + len(prefix))
+                    orig_s = (
+                        self.original[span[0] : span[1]] + "..." if span is not None else snippet
+                    )
+                    recovered.append((span, orig_s))
+                    continue
+            recovered.append((None, snippet))
+        return recovered
+
+
+def _prepare_views(text: str) -> list[_NormalisedView]:
+    """Prepare normalised views of ``text`` once before running rules.
+
+    ASCII text returns the original string unchanged in O(1).
+    Non-ASCII text strips Unicode Cf characters and applies NFKC. When Cyrillic or Greek
+    lookalikes are present, a second view folds them to Latin so homoglyphs are caught
+    without breaking native Cyrillic patterns.
+    """
+    if text.isascii():
+        return [_NormalisedView(text, text)]
+    cleaned = _strip_cf_and_nfkc(text)
+    cleaned_text = text if cleaned == text else cleaned
+    views = [_NormalisedView(text, cleaned_text, fold_confusables=False)]
+    if not cleaned_text.isascii():
+        folded = cleaned_text.translate(_CONFUSABLE_TABLE)
+        if folded != cleaned_text:
+            views.append(_NormalisedView(text, folded, fold_confusables=True))
+    return views
+
+
+def _rule_line_numbers(text: str, rule: Rule, snippets: list[str]) -> set[int]:
+    if not snippets:
+        return set()
+    if rule.line_fn is not None:
+        try:
+            return set(rule.line_fn(text))
+        except Exception:
+            return set(_find_all_line_numbers(text, snippets))
+    if rule.pattern is not None:
+        return set(_pattern_line_numbers(text, rule.pattern))
+    return set(_find_all_line_numbers(text, snippets))
+
+
+def _match_rule_on_views(
+    rule: Rule,
+    views: list[_NormalisedView],
+    *,
+    need_lines: bool = True,
+) -> tuple[list[str], set[int], list[str]]:
+    """Run ``rule`` across normalised views, recovering original snippets and line numbers."""
+    if rule.pattern is None and rule.check_fn is None:
+        return [], set(), []
+    if len(views) == 1 and not views[0].changed:
+        text = views[0].text
+        try:
+            snippets = rule.match(text)
+        except Exception:
+            snippets = []
+        if not snippets:
+            return [], set(), []
+        lines = _rule_line_numbers(text, rule, snippets) if need_lines else set()
+        return snippets, lines, [text]
+
+    recovered: list[tuple[tuple[int, int] | None, str]] = []
+    seen_spans: set[tuple[int, int]] = set()
+    seen_synthetic: set[str] = set()
+    matched_texts: list[str] = []
+    lines: set[int] = set()
+
+    for view in views:
+        try:
+            view_snippets = rule.match(view.text)
+        except Exception:
+            view_snippets = []
+        if not view_snippets:
+            continue
+        matched_texts.append(view.text)
+        if need_lines:
+            lines.update(_rule_line_numbers(view.text, rule, view_snippets))
+        for span, orig_snippet in view.recover_snippets(rule, view_snippets):
+            if span is not None:
+                if span in seen_spans:
+                    continue
+                seen_spans.add(span)
+            else:
+                if orig_snippet in seen_synthetic:
+                    continue
+                seen_synthetic.add(orig_snippet)
+            recovered.append((span, orig_snippet))
+
+    if len(views) > 1:
+        recovered.sort(key=lambda item: (item[0] is None, item[0][0] if item[0] else 0))
+    return [snippet for _, snippet in recovered], lines, matched_texts
+
+
 class SkillScanner:
     """
     Scan AI agent skills for security vulnerabilities.
@@ -505,6 +863,10 @@ class SkillScanner:
         self.min_severity = min_severity
         self.verbose = verbose
         self._severity_order = list(Severity)
+        # Only a rule that reads text needs the normalised views (see scan_text).
+        self._reads_text = any(
+            rule.pattern is not None or rule.check_fn is not None for rule in self.rules
+        )
 
     def scan_text(
         self,
@@ -546,6 +908,13 @@ class SkillScanner:
         # says it was hidden. Each character of it knows the line it came from, taken from the
         # text itself: a line number is never read back from a snippet, which the skill wrote.
         hidden, hidden_owners = hidden_tag_text_with_lines(body)
+        # Normalise non-ASCII text once before the rules run (strip Unicode Cf characters,
+        # apply NFKC, and fold Cyrillic/Greek lookalikes in a second view when present).
+        # SG-008 and SG-028 still read unnormalised text; ASCII inputs skip this in O(1),
+        # and so does a rule set that reads no text at all (a listing rule only).
+        body_views: list[_NormalisedView] = []
+        if self._reads_text:
+            body_views = _prepare_views(body)
         # Base64 text payloads are decoded once and read with every rule but SG-008, which would
         # only flag the encoding again. A match in decoded text joins that rule's one finding,
         # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
@@ -554,10 +923,13 @@ class SkillScanner:
         budget = _base64_budget if _base64_budget is not None else _Base64Budget()
         if any(rule.id == "SG-008" for rule in self.rules):
             decoded, scan_warning = _decode_base64_payloads(
-                body, budget, reuse_cached=reuse_cached, line_map=line_map
+                body_views[0].text, budget, reuse_cached=reuse_cached, line_map=line_map
             )
         else:
             decoded, scan_warning = [], ""
+        decoded_views = [
+            (_prepare_views(payload), payload_line) for payload, payload_line in decoded
+        ]
 
         # A finding whose match sits inside an HTML comment says so, where Markdown hides it.
         # scan_file decides from the path; text passed in directly is judged by its name.
@@ -567,15 +939,30 @@ class SkillScanner:
         for rule in self.rules:
             if self._below_min_severity(rule.severity):
                 continue
-            # Other rules read the collapsed text. This rule reads the original run.
+            # Other rules read the normalised collapsed text. SG-028 reads the original run;
+            # SG-008 reads unnormalised body so it sees bidi controls, tags and Cf characters.
             subject = text if line_map and rule.id == RULE_FILLER_PADDING.id else body
 
             if rule.id == _HTML_COMMENT_RULE_ID and not comments:
                 continue
-            try:
-                snippets = rule.match(subject)
-            except Exception:
-                snippets = []
+            if rule.id in (RULE_FILLER_PADDING.id, "SG-008"):
+                try:
+                    snippets = rule.match(subject)
+                except Exception:
+                    snippets = []
+                matched_views = [subject] if snippets else []
+                if rule.id == "SG-008":
+                    # These snippets are generated from invisible text and can share a visible
+                    # prefix with unrelated source lines. Use their captured source locations.
+                    unicode_matches = hidden_tag_match_details(subject)
+                    generated = {snippet for _, snippet in unicode_matches}
+                    searchable = [snippet for snippet in snippets if snippet not in generated]
+                    line_numbers = set(_find_all_line_numbers(subject, searchable))
+                    line_numbers.update(lineno for lineno, _ in unicode_matches)
+                else:
+                    line_numbers = _rule_line_numbers(subject, rule, snippets)
+            else:
+                snippets, line_numbers, matched_views = _match_rule_on_views(rule, body_views)
             try:
                 found_hidden = rule.match(hidden) if hidden else []
             except Exception:
@@ -588,37 +975,15 @@ class SkillScanner:
             matched_payloads: list[str] = []
             # SG-027 reads comments a renderer hides in the file itself, not in decoded text.
             if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID):
-                for payload, payload_line in decoded:
-                    try:
-                        found = rule.match(payload)
-                    except Exception:
-                        found = []
+                for payload_views, payload_line in decoded_views:
+                    found, _, matched_parts = _match_rule_on_views(
+                        rule, payload_views, need_lines=False
+                    )
                     found_decoded.extend((snippet, payload_line) for snippet in found)
-                    if found:
-                        matched_payloads.append(payload)
+                    if matched_parts:
+                        matched_payloads.extend(matched_parts)
             if not snippets and not found_hidden and not found_decoded and not hits:
                 continue
-            # Pattern hits can span lines or repeat, so a pattern rule reports the line of each
-            # match offset. Other check_fn rules return plain strings, so their snippets are located.
-            if rule.id == "SG-008":
-                # These snippets are generated from invisible text and can share a visible prefix
-                # with unrelated source lines. Use their captured source locations instead.
-                unicode_matches = hidden_tag_match_details(subject)
-                generated = {snippet for _, snippet in unicode_matches}
-                searchable = [snippet for snippet in snippets if snippet not in generated]
-                line_numbers = set(_find_all_line_numbers(subject, searchable))
-                line_numbers.update(lineno for lineno, _ in unicode_matches)
-            elif not snippets:
-                line_numbers = set()
-            elif rule.line_fn is not None:
-                try:
-                    line_numbers = set(rule.line_fn(subject))
-                except Exception:
-                    line_numbers = set(_find_all_line_numbers(subject, snippets))
-            elif rule.pattern is not None:
-                line_numbers = set(_pattern_line_numbers(subject, rule.pattern))
-            else:
-                line_numbers = set(_find_all_line_numbers(subject, snippets))
             if line_map and subject is not text:
                 line_numbers = _remap_lines(line_numbers, line_map)
             # A match in the hidden text reports the lines whose characters it is made of.
@@ -644,7 +1009,7 @@ class SkillScanner:
             # If it cannot, the finding keeps the rule's own severity.
             rated = None
             if rule.severity_fn is not None:
-                matched = ([subject] if snippets else []) + ([hidden] if found_hidden else [])
+                matched = matched_views + ([hidden] if found_hidden else [])
                 try:
                     rated = _at_most(
                         _highest(*(rule.severity_fn(part) for part in matched + matched_payloads)),
