@@ -3281,9 +3281,41 @@ def hidden_tag_match_lines(text: str) -> list[int]:
     return [lineno for lineno, _ in hidden_tag_match_details(text)]
 
 
+def _bidi_hits(text: str) -> list[tuple[int, str]]:
+    """The line and the match for each line with bidirectional control characters.
+
+    They reorder displayed text (Trojan Source, CVE-2021-42574); plain Arabic or Hebrew text
+    does not need them.
+    """
+    hits: list[tuple[int, str]] = []
+    if text.isascii() or _BIDI_CONTROL_RE.search(text) is None:
+        return hits
+    for lineno, line in enumerate(text.split("\n"), start=1):
+        found = _BIDI_CONTROL_RE.findall(line)
+        if not found:
+            continue
+        # Cut a window around the first control character before escaping it,
+        # so a long line cannot push the marker out of the excerpt.
+        line = line.strip()
+        first = _BIDI_CONTROL_RE.search(line).start()
+        start = max(0, first - 60)
+        window = line[start : start + 100]
+        shown = _BIDI_CONTROL_RE.sub(lambda m: f"<U+{ord(m.group(0)):04X}>", window)
+        if start:
+            shown = "..." + shown
+        names = ", ".join(f"U+{ord(c):04X} {unicodedata.name(c)}" for c in dict.fromkeys(found))
+        hits.append((lineno, f"{shown} [line {lineno}: {names}]"))
+    return hits
+
+
 def hidden_tag_match_details(text: str) -> list[tuple[int, str]]:
     """The source line and generated snippet for each SG-008 invisible Unicode match."""
-    return _hidden_tag_hits(text) + _variation_selector_hits(text) + _invisible_format_hits(text)
+    return (
+        _bidi_hits(text)
+        + _hidden_tag_hits(text)
+        + _variation_selector_hits(text)
+        + _invisible_format_hits(text)
+    )
 
 
 def _hidden_tag_matches(text: str) -> list[str]:
@@ -3479,25 +3511,7 @@ def _check_obfuscation(text: str) -> list[str]:
     for m in _ROT_OBFUS_RE.finditer(text):
         matches.append(m.group(0))
 
-    # Bidirectional control characters reorder displayed text (Trojan Source,
-    # CVE-2021-42574). Plain Arabic or Hebrew text does not need them.
-    has_bidi = not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None
-    for lineno, line in enumerate(text.split("\n") if has_bidi else (), start=1):
-        found = _BIDI_CONTROL_RE.findall(line)
-        if not found:
-            continue
-        # Cut a window around the first control character before escaping it,
-        # so a long line cannot push the marker out of the excerpt.
-        line = line.strip()
-        first = _BIDI_CONTROL_RE.search(line).start()
-        start = max(0, first - 60)
-        window = line[start : start + 100]
-        shown = _BIDI_CONTROL_RE.sub(lambda m: f"<U+{ord(m.group(0)):04X}>", window)
-        if start:
-            shown = "..." + shown
-        names = ", ".join(f"U+{ord(c):04X} {unicodedata.name(c)}" for c in dict.fromkeys(found))
-        matches.append(f"{shown} [line {lineno}: {names}]")
-
+    matches.extend(snippet for _, snippet in _bidi_hits(text))
     matches.extend(_hidden_tag_matches(text))
     matches.extend(snippet for _, snippet in _variation_selector_hits(text))
     matches.extend(snippet for _, snippet in _invisible_format_hits(text))

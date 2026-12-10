@@ -898,6 +898,11 @@ def _prepare_views(text: str) -> list[_NormalisedView]:
         folded = cleaned_text.translate(_CONFUSABLE_TABLE)
         if folded != cleaned_text:
             views.append(_NormalisedView(text, folded, fold_confusables=True))
+    if cleaned_text is not text and any(_is_nfkc_continuation(ch) for ch in set(text)):
+        # The raw text is read too, last: NFKC composes a character with a following combining
+        # mark and so can lose a match the raw text has. Only text with such a mark pays for the
+        # extra pass. Matches that both views find share an original span and are reported once.
+        views.append(_NormalisedView(text, text))
     return views
 
 
@@ -1142,8 +1147,12 @@ class SkillScanner:
                 if rule.id == "SG-008":
                     # These snippets are generated from invisible text and can share a visible
                     # prefix with unrelated source lines. Use their captured source locations.
-                    unicode_matches = hidden_tag_match_details(subject)
-                    generated = {snippet for _, snippet in unicode_matches}
+                    # Only evidence the active rule returned counts: a custom SG-008 rule may
+                    # return none of the Unicode snippets.
+                    returned = set(snippets)
+                    details = hidden_tag_match_details(subject)
+                    unicode_matches = [(n, snip) for n, snip in details if snip in returned]
+                    generated = {snippet for _, snippet in details}
                     searchable = [snippet for snippet in snippets if snippet not in generated]
                     line_numbers = set(_find_all_line_numbers(subject, searchable))
                     line_numbers.update(lineno for lineno, _ in unicode_matches)
