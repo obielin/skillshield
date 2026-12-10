@@ -5601,7 +5601,6 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
         "owasp-asi03",
         "owasp-asi05",
         "owasp-ast01",
-        "atlas-aml.t0081",
     ],
 )
 
@@ -7181,7 +7180,7 @@ RULE_EXCESSIVE_TOOL_COUNT = Rule(
         "scoped tool sets that users enable explicitly."
     ),
     listing_fn=_check_excessive_tool_count,
-    tags=["mcp", "tool-count", "owasp-asi02", "owasp-ast03", "owasp-mcp02", "atlas-aml.t0034.002"],
+    tags=["mcp", "tool-count", "owasp-asi02", "owasp-ast03", "owasp-mcp02"],
 )
 
 

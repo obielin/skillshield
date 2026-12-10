@@ -119,7 +119,7 @@ Each rule carries tags such as `owasp-asi01`, `owasp-ast01`, `owasp-mcp03` and `
 | SG-021 | Terminal Escape Codes | ASI01 Agent Goal Hijack | AST08 Poor Scanning | MCP03 Tool Poisoning | AML.T0068 LLM Prompt Obfuscation |
 | SG-022 | Unpinned Package Runner | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise; AST07 Update Drift | MCP04 Software Supply Chain Attacks & Dependency Tampering | AML.T0010.001 AI Software Supply Chain |
 | SG-023 | Write to Shell Startup File | ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | AML.T0050 Command and Scripting Interpreter; AML.T0081 Modify AI Agent Configuration |
-| SG-024 | Write to SSH Authorized Keys | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | AML.T0081 Modify AI Agent Configuration |
+| SG-024 | Write to SSH Authorized Keys | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | None |
 | SG-025 | Environment Variable That Loads Code or Redirects Traffic | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills | MCP01 Token Mismanagement & Secret Exposure; MCP05 Command Injection & Execution | AML.T0081 Modify AI Agent Configuration |
 | SG-026 | Tool or Referral Steering | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP06 Intent Flow Subversion | AML.T0053 AI Agent Tool Invocation |
 | SG-027 | Instruction Hidden in an HTML Comment | ASI01 Agent Goal Hijack | AST01 Malicious Skills; AST08 Poor Scanning | MCP06 Intent Flow Subversion | AML.T0051.001 Indirect Prompt Injection; AML.T0068 LLM Prompt Obfuscation |
@@ -129,7 +129,7 @@ Each rule carries tags such as `owasp-asi01`, `owasp-ast01`, `owasp-mcp03` and `
 | SG-103 | Unrestricted Path Parameter | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP02 Privilege Escalation via Scope Creep; MCP05 Command Injection & Execution | AML.T0037 Data from Local System; AML.T0053 AI Agent Tool Invocation |
 | SG-104 | Suspicious Tool Name | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP03 Tool Poisoning | AML.T0110 AI Agent Tool Poisoning; AML.T0074 Masquerading |
 | SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata | MCP03 Tool Poisoning | AML.T0110 AI Agent Tool Poisoning |
-| SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills | MCP02 Privilege Escalation via Scope Creep | AML.T0034.002 Agentic Resource Consumption |
+| SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills | MCP02 Privilege Escalation via Scope Creep | None |
 | SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills | MCP06 Intent Flow Subversion; MCP10 Context Injection & Over-Sharing | AML.T0051.001 Indirect Prompt Injection; AML.T0086 Exfiltration via AI Agent Tool Invocation |
 | SG-108 | Schema Property Name Asks for Private Data | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP01 Token Mismanagement & Secret Exposure; MCP03 Tool Poisoning; MCP10 Context Injection & Over-Sharing | AML.T0098 AI Agent Tool Credential Harvesting; AML.T0110 AI Agent Tool Poisoning |
 | SG-109 | Unsafe Agent Card Endpoint | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills | None | AML.T0055 Unsecured Credentials; AML.T0083 Credentials from AI Agent Configuration |
