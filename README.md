@@ -33,7 +33,7 @@ Four ways in, from a few minutes to a weekend:
 
 Start with a [good first issue](https://github.com/obielin/skillshield/contribute) and comment `/assign` to claim it. Questions and ideas go in [Discussions](https://github.com/obielin/skillshield/discussions). [CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) walks you through your first pull request.
 
-If SkillShield is useful to you, a star helps other people find it. If it stopped something harmful, [tell us what it caught](https://github.com/obielin/skillshield/issues/new?template=caught_something.yml).
+If SkillShield is useful to you, a star helps other people find it. If it stopped something harmful, [tell us what it caught](https://github.com/obielin/skillshield/issues/new?template=caught_something.yml). If your team uses it, [add yourself to ADOPTERS.md](ADOPTERS.md).
 
 ## See it in action
 

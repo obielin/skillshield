@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- ADOPTERS.md, where teams and projects that use SkillShield can add themselves by pull request, with how they run it and what they scan.
 - A pre-commit hook. Add `id: skillshield` from this repository to `.pre-commit-config.yaml` and the skill files in each commit are scanned, with a HIGH or CRITICAL file stopping the commit. `skillshield scan` now takes several files and folders, reported together, which is how the hook passes them.
 - A "SkillShield caught something" issue form, for telling the project about a harmful skill, rule file or MCP server that was stopped, without naming anything not yet public.
 - CONTRIBUTORS.md lists everyone who has shipped a change, with what they shipped, and the people whose reports found a real gap or bug.
