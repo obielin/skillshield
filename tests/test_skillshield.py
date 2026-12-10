@@ -4983,6 +4983,32 @@ class TestOwaspTags:
         finding = next(f for f in findings if f["id"] == "SG-001")
         assert "owasp-asi01" in finding["tags"]
 
+    def test_every_mcp_rule_has_an_owasp_mcp_top_10_tag(self):
+        import re
+
+        mcp_rules = [r for r in ALL_RULES if "mcp" in r.tags]
+        assert len(mcp_rules) >= 8
+        for rule in mcp_rules:
+            mcp_tags = [t for t in rule.tags if t.startswith("owasp-mcp")]
+            assert mcp_tags, f"{rule.id} missing owasp-mcp tag"
+            for tag in mcp_tags:
+                assert re.fullmatch(r"owasp-mcp(?:0[1-9]|10)", tag), f"{rule.id}: {tag}"
+
+    def test_every_rule_has_valid_mitre_atlas_and_owasp_mcp_tags(self):
+        import re
+
+        by_id = {r.id: r for r in ALL_RULES}
+        assert not [t for t in by_id["SG-024"].tags if t.startswith("atlas-")]
+        assert not [t for t in by_id["SG-106"].tags if t.startswith("atlas-")]
+        rules_with_atlas = [r for r in ALL_RULES if any(t.startswith("atlas-") for t in r.tags)]
+        assert len(rules_with_atlas) >= 30
+        for rule in ALL_RULES:
+            for tag in rule.tags:
+                if tag.startswith("atlas-"):
+                    assert re.fullmatch(r"atlas-aml\.t\d{4}(?:\.\d{3})?", tag), f"{rule.id}: {tag}"
+                if tag.startswith("owasp-mcp"):
+                    assert re.fullmatch(r"owasp-mcp(?:0[1-9]|10)", tag), f"{rule.id}: {tag}"
+
 
 @pytest.mark.parametrize(
     "tool_name, properties, expected",
