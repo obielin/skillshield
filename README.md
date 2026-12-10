@@ -65,7 +65,7 @@ skillshield checks for these patterns with 36 rules, 9 of them for MCP server re
 pip install skillshield
 ```
 
-Python 3.10 or later, MIT licence. This installs the `skillshield` command and the `skillshield` Python package. The project was called skillguard until version 1.1.0; the old command and import still work until 2.0.0 ([details](docs/usage.md#formerly-skillguard)).
+Python 3.10 or later, MIT licence. Without Python, use the [Docker image](docs/ci.md#docker): `docker run --rm -v "$PWD:/scan" ghcr.io/obielin/skillshield scan .` This installs the `skillshield` command and the `skillshield` Python package. The project was called skillguard until version 1.1.0; the old command and import still work until 2.0.0 ([details](docs/usage.md#formerly-skillguard)).
 
 ## Quick start
 
