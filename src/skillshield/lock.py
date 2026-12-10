@@ -144,7 +144,11 @@ def lock_skill(skill: Path, scanner: SkillScanner, exclude: tuple[int, int] | No
     unreadable = [str(path) for path, r in zip(scanned, results) if r.risk_level == "ERROR"]
     if unreadable:
         raise LockError(f"could not scan {', '.join(unreadable)}")
-    return {"files": dict(sorted(files.items())), "risk_level": highest_level(results)}
+    domains = sorted({domain for r in results for domain in r.domains})
+    entry: dict = {"files": dict(sorted(files.items())), "risk_level": highest_level(results)}
+    if domains:
+        entry["domains"] = domains
+    return entry
 
 
 def build_lock(skills: list[Path], lock_file: Path, folders: frozenset[Path] = frozenset()) -> dict:
@@ -222,6 +226,31 @@ def read_lock(lock_file: Path) -> dict:
     if not isinstance(data.get("skillshield_version", ""), str):
         raise LockError(f"{lock_file} is not a skillshield lock file")
     return data
+
+
+def diff_lock_domains(previous: dict | None, current: dict) -> dict[str, dict[str, list[str]]]:
+    """Return per-skill added and removed external domains relative to ``previous``."""
+    if not isinstance(previous, dict):
+        return {}
+    prev_skills = previous.get("skills")
+    curr_skills = current.get("skills")
+    if not isinstance(prev_skills, dict) or not isinstance(curr_skills, dict):
+        return {}
+    changes: dict[str, dict[str, list[str]]] = {}
+    for skill_key in sorted(set(prev_skills) | set(curr_skills)):
+        prev_entry = (
+            prev_skills.get(skill_key) if isinstance(prev_skills.get(skill_key), dict) else {}
+        )
+        curr_entry = (
+            curr_skills.get(skill_key) if isinstance(curr_skills.get(skill_key), dict) else {}
+        )
+        old_domains = {d for d in (prev_entry.get("domains") or []) if isinstance(d, str)}
+        new_domains = {d for d in (curr_entry.get("domains") or []) if isinstance(d, str)}
+        added = sorted(new_domains - old_domains)
+        removed = sorted(old_domains - new_domains)
+        if added or removed:
+            changes[skill_key] = {"added": added, "removed": removed}
+    return changes
 
 
 def write_lock(lock: dict, lock_file: Path) -> None:

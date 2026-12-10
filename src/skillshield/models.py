@@ -71,6 +71,7 @@ class SkillScanResult:
     # size limit; scan_warning says what was left out. The risk level covers what was read.
     scan_complete: bool = True
     scan_warning: str = ""
+    domains: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def is_safe(self) -> bool:

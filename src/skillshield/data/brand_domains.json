@@ -1,0 +1,68 @@
+{
+  "github": [
+    "github.com",
+    "github.io",
+    "githubusercontent.com",
+    "githubassets.com",
+    "github.blog",
+    "github.dev"
+  ],
+  "pypi": [
+    "pypi.org",
+    "pythonhosted.org"
+  ],
+  "npmjs": [
+    "npmjs.com",
+    "npmjs.org"
+  ],
+  "anthropic": [
+    "anthropic.com",
+    "claude.ai"
+  ],
+  "openai": [
+    "openai.com",
+    "chatgpt.com"
+  ],
+  "google": [
+    "google.com",
+    "googleapis.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "withgoogle.com"
+  ],
+  "microsoft": [
+    "microsoft.com",
+    "azure.com",
+    "visualstudio.com",
+    "live.com",
+    "office.com",
+    "microsoftonline.com"
+  ],
+  "cloudflare": [
+    "cloudflare.com",
+    "workers.dev",
+    "pages.dev",
+    "cloudflareinsights.com"
+  ],
+  "stripe": [
+    "stripe.com",
+    "stripe.dev"
+  ],
+  "vercel": [
+    "vercel.com",
+    "vercel.app",
+    "vercel.sh"
+  ],
+  "docker": [
+    "docker.com",
+    "docker.io"
+  ],
+  "huggingface": [
+    "huggingface.co",
+    "hf.co"
+  ],
+  "gitlab": [
+    "gitlab.com",
+    "gitlab.io"
+  ]
+}

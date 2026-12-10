@@ -165,7 +165,10 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-025 | HIGH | Environment Variable That Loads Code or Redirects Traffic |
 | SG-026 | MEDIUM | Tool or Referral Steering |
 | SG-027 | MEDIUM | Instruction Hidden in an HTML Comment |
+<<<<<<<
 | SG-028 | MEDIUM | Filler Padding |
+| SG-029 | LOW | Punycode or Mixed-Script Domain |
+| SG-030 | MEDIUM | Brand Lookalike Domain |
 | SG-031 | HIGH | Risky Agent Settings |
 | SG-032 | HIGH | Concealment From the User |
 | SG-033 | CRITICAL | Self-Propagating Instruction |
