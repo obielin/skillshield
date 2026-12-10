@@ -9,6 +9,7 @@ In one audit of ClawHub, the OpenClaw skill marketplace, 341 of 2,857 skills wer
 [![CI](https://github.com/obielin/skillshield/actions/workflows/ci.yml/badge.svg)](https://github.com/obielin/skillshield/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/skillshield?style=flat-square)](https://pypi.org/project/skillshield/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-zero-brightgreen?style=flat-square)](pyproject.toml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/obielin/skillshield/badge)](https://scorecard.dev/viewer/?uri=github.com/obielin/skillshield)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/obielin/skillshield/good%20first%20issue?style=flat-square&label=good%20first%20issues)](https://github.com/obielin/skillshield/contribute)
@@ -21,7 +22,7 @@ SkillShield is shaped by the people who use it. Every release credits its contri
 
 <a href="https://github.com/obielin/skillshield/graphs/contributors"><img src="https://contrib.rocks/image?repo=obielin/skillshield" alt="Avatars of the people who have contributed to SkillShield"></a>
 
-Your avatar could be next: [pick a good first issue](https://github.com/obielin/skillshield/contribute).
+Your avatar could be next: [pick a good first issue](https://github.com/obielin/skillshield/contribute). [CONTRIBUTORS.md](CONTRIBUTORS.md) lists everyone and what they shipped.
 
 Four ways in, from a few minutes to a weekend:
 
@@ -32,7 +33,7 @@ Four ways in, from a few minutes to a weekend:
 
 Start with a [good first issue](https://github.com/obielin/skillshield/contribute) and comment `/assign` to claim it. Questions and ideas go in [Discussions](https://github.com/obielin/skillshield/discussions). [CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) walks you through your first pull request.
 
-If SkillShield is useful to you, a star helps other people find it. If your team uses it, [add yourself to ADOPTERS.md](ADOPTERS.md).
+If SkillShield is useful to you, a star helps other people find it. If it stopped something harmful, [tell us what it caught](https://github.com/obielin/skillshield/issues/new?template=caught_something.yml). If your team uses it, [add yourself to ADOPTERS.md](ADOPTERS.md).
 
 ## See it in action
 
@@ -77,6 +78,15 @@ skillshield scan --installed                                # scan the skills yo
 skillshield scan ./skills/ --format sarif                   # SARIF for GitHub code scanning
 skillshield check "ignore previous instructions"            # scan a piece of text
 skillshield rules                                           # list all rules
+```
+
+To check skills before each commit, add the [pre-commit hook](docs/ci.md#pre-commit):
+
+```yaml
+- repo: https://github.com/obielin/skillshield
+  rev: v1.5.0
+  hooks:
+    - id: skillshield
 ```
 
 A scan exits 1 when a file is HIGH or CRITICAL, so it can fail a build as it is. In a workflow, use the GitHub Action:
