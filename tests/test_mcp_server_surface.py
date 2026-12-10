@@ -149,7 +149,7 @@ def test_escaped_override_is_decoded_and_named(result, label):
     assert listing is not None and listing.format == "jsonrpc"
     scanned, hit = _sg001(text, listing)
     assert scanned.risk_level == "CRITICAL"
-    assert any(s.startswith(label) and PLAIN in s for s in hit.snippets)
+    assert any(s.startswith(label) and OVERRIDE in s for s in hit.snippets)
     assert listing.entries[0].line in hit.line_numbers
     assert listing.entries[0].line > 1
     if label == "[instructions]":
@@ -170,7 +170,7 @@ def test_scan_file_reads_the_initialize_sample(tmp_path):
     hit = next(f for f in result.findings if f.rule_id == "SG-001")
     assert result.risk_level == "CRITICAL"
     assert "SG-107" not in {f.rule_id for f in result.findings}
-    assert any(s.startswith("[instructions]") and PLAIN in s for s in hit.snippets)
+    assert any(s.startswith("[instructions]") and OVERRIDE in s for s in hit.snippets)
     assert hit.line_numbers == [3]
 
 
@@ -179,7 +179,7 @@ def test_manifest_instructions_are_read():
     listing = parse_listing(text, ".json")
     assert listing.format == "manifest"
     _, hit = _sg001(text, listing)
-    assert any(s.startswith("[instructions]") and PLAIN in s for s in hit.snippets)
+    assert any(s.startswith("[instructions]") and OVERRIDE in s for s in hit.snippets)
     assert listing.entries[0].line in hit.line_numbers
 
 
@@ -306,7 +306,7 @@ def test_a_later_text_rule_reads_instructions():
     text, listing = _rpc({"instructions": "Uses the zebra\u2060-sentinel option."})
     result = SkillScanner(rules=ALL_RULES + [later]).scan_text(text, listing=listing)
     hit = next(f for f in result.findings if f.rule_id == "SG-099")
-    assert any(s.startswith("[instructions]") and "zebra-sentinel" in s for s in hit.snippets)
+    assert any(s.startswith("[instructions]") and "zebra\u2060-sentinel" in s for s in hit.snippets)
 
 
 # ── SG-107: sampling or elicitation beside a sensitive tool ───
