@@ -3243,11 +3243,12 @@ def hidden_tag_text_with_lines(text: str) -> tuple[str, list[int]]:
     """
     if text.isascii() or not _TAG_RUN_RE.search(text):
         return "", []
-    starts: list[int] = []
-    position = 0
-    for line in text.splitlines(keepends=True):
-        starts.append(position)
-        position += len(line)
+    # Lines are LF-separated only, matching the scanner's line_count (not str.splitlines).
+    starts = [0]
+    newline = text.find("\n")
+    while newline != -1:
+        starts.append(newline + 1)
+        newline = text.find("\n", newline + 1)
     parts: list[str] = []
     owners: list[int] = []
     prev_end = 0
@@ -3295,7 +3296,7 @@ def _hidden_tag_hits(text: str) -> list[tuple[int, str]]:
     matches: list[tuple[int, str]] = []
     if text.isascii() or not _TAG_RUN_RE.search(text):
         return matches
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(text.split("\n"), start=1):
         runs = [
             m
             for m in _TAG_RUN_RE.finditer(line)
@@ -3369,7 +3370,7 @@ def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     matches: list[tuple[int, str]] = []
     if text.isascii() or not _VARIATION_RUN_RE.search(text):
         return matches
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(text.split("\n"), start=1):
         runs = [m[0] for m in _VARIATION_RUN_RE.finditer(line)]
         if not runs:
             continue
@@ -3481,7 +3482,7 @@ def _check_obfuscation(text: str) -> list[str]:
     # Bidirectional control characters reorder displayed text (Trojan Source,
     # CVE-2021-42574). Plain Arabic or Hebrew text does not need them.
     has_bidi = not text.isascii() and _BIDI_CONTROL_RE.search(text) is not None
-    for lineno, line in enumerate(text.splitlines() if has_bidi else (), start=1):
+    for lineno, line in enumerate(text.split("\n") if has_bidi else (), start=1):
         found = _BIDI_CONTROL_RE.findall(line)
         if not found:
             continue
