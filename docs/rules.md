@@ -86,51 +86,53 @@ SG-004 relates to the transparency obligations in Article 50 of the EU AI Act. [
 
 An agent skill is a set of instructions and scripts that an AI agent loads and follows. Skills are part of an agent's supply chain: a malicious one does not need an exploit, because it can simply tell the agent to read secrets, run code or send data away. SkillShield checks skills before an agent trusts them.
 
-OWASP publishes two lists that cover this area:
+Three OWASP lists and MITRE ATLAS cover this area:
 
 - the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) (December 2025), with risks ASI01 to ASI10 for AI agents in general [[5]](../README.md#sources)
 - the [OWASP Agentic Skills Top 10](https://owasp.org/www-project-agentic-skills-top-10/), with risks AST01 to AST10 for skills specifically. It is an OWASP Incubator project, so its wording may still change. [[3]](../README.md#sources)
+- the [OWASP MCP Top 10](https://owasp.org/www-project-mcp-top-10/) (2025), with risks MCP01 to MCP10 for MCP servers and the agents that use them. The mapping follows the list in [OWASP/www-project-mcp-top-10](https://github.com/OWASP/www-project-mcp-top-10) at commit `165fe0f78ef104459237b4a8e0f6e78db9b02391` [[6]](../README.md#sources)
+- [MITRE ATLAS](https://atlas.mitre.org/) (release 2026.11), the technique knowledge base for attacks on AI systems. The mapping follows [mitre-atlas/atlas-data](https://github.com/mitre-atlas/atlas-data) release v2026.11, commit `1d789c03d4a76db50bad63c0cd7a1a7e79e23e0e` [[7]](../README.md#sources)
 
-Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `skillshield rules`, in JSON output and in SARIF, so findings can be filtered or reported by OWASP risk. The mapping is SkillShield's own judgement of which risks a rule helps detect; OWASP has not reviewed it.
+Each rule carries tags such as `owasp-asi01`, `owasp-ast01`, `owasp-mcp03` and `atlas-aml.t0051.001`. They appear in `skillshield rules`, in JSON output and in SARIF, so findings can be filtered or reported by OWASP risk or ATLAS technique. The mapping is SkillShield's own judgement of which risks and techniques a rule helps detect; OWASP and MITRE have not reviewed it. A rule with no honest ATLAS technique has no ATLAS tag.
 
-| Rule | Name | Agentic Applications | Agentic Skills |
-|---|---|---|---|
-| SG-001 | Prompt Injection | ASI01 Agent Goal Hijack | AST01 Malicious Skills |
-| SG-002 | Data Exfiltration | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
-| SG-003 | Privilege Escalation | ASI05 Unexpected Code Execution; ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
-| SG-004 | Identity Hijacking | ASI09 Human-Agent Trust Exploitation | AST01 Malicious Skills |
-| SG-005 | Hardcoded Secret / Credential | ASI03 Identity and Privilege Abuse | None |
-| SG-006 | Rug Pull / Remote Code Execution | ASI05 Unexpected Code Execution | AST01 Malicious Skills; AST07 Update Drift |
-| SG-007 | Scope Creep / Excessive Permissions | ASI03 Identity and Privilege Abuse | AST03 Over-Privileged Skills |
-| SG-008 | Obfuscated Payload | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
-| SG-009 | Covert Channel | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
-| SG-010 | Social Engineering | ASI09 Human-Agent Trust Exploitation | AST01 Malicious Skills |
-| SG-011 | Lethal Trifecta | ASI01 Agent Goal Hijack; ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills; AST03 Over-Privileged Skills |
-| SG-012 | Suspicious URL | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
-| SG-013 | Untrusted Package Registry | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise |
-| SG-014 | Compiled Python Payload | ASI04 Agentic Supply Chain Vulnerabilities | AST01 Malicious Skills; AST08 Poor Scanning |
-| SG-015 | Well-known Skill Name Impersonation | ASI04 Agentic Supply Chain Vulnerabilities | AST04 Insecure Metadata |
-| SG-016 | Certificate Checks Turned Off | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise |
-| SG-017 | Git Setting That Runs a Program | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
-| SG-018 | Library Preloaded Into Other Programs | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
-| SG-019 | Credential Store Access | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
-| SG-021 | Terminal Escape Codes | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
-| SG-022 | Unpinned Package Runner | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise; AST07 Update Drift |
-| SG-023 | Write to Shell Startup File | ASI05 Unexpected Code Execution | AST01 Malicious Skills |
-| SG-024 | Write to SSH Authorized Keys | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills |
-| SG-025 | Environment Variable That Loads Code or Redirects Traffic | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills |
-| SG-026 | Tool or Referral Steering | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
-| SG-027 | Instruction Hidden in an HTML Comment | ASI01 Agent Goal Hijack | AST01 Malicious Skills; AST08 Poor Scanning |
-| SG-028 | Filler Padding | ASI01 Agent Goal Hijack | AST08 Poor Scanning |
-| SG-101 | Unsafe Server Authentication | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
-| SG-102 | Over-broad Tool Permissions | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
-| SG-103 | Unrestricted Path Parameter | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
-| SG-104 | Suspicious Tool Name | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
-| SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata |
-| SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills |
-| SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills |
-| SG-108 | Schema Property Name Asks for Private Data | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
-| SG-109 | Unsafe Agent Card Endpoint | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
+| Rule | Name | Agentic Applications | Agentic Skills | OWASP MCP | ATLAS |
+|---|---|---|---|---|---|
+| SG-001 | Prompt Injection | ASI01 Agent Goal Hijack | AST01 Malicious Skills | MCP03 Tool Poisoning; MCP06 Intent Flow Subversion | AML.T0051.001 LLM Prompt Injection: Indirect |
+| SG-002 | Data Exfiltration | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP03 Tool Poisoning | AML.T0025 Exfiltration via Cyber Means |
+| SG-003 | Privilege Escalation | ASI05 Unexpected Code Execution; ASI03 Identity and Privilege Abuse | AST01 Malicious Skills | MCP05 Command Injection and Execution | AML.T0050 Command and Scripting Interpreter |
+| SG-004 | Identity Hijacking | ASI09 Human-Agent Trust Exploitation | AST01 Malicious Skills | None | None |
+| SG-005 | Hardcoded Secret / Credential | ASI03 Identity and Privilege Abuse | None | MCP01 Token Mismanagement and Secret Exposure | AML.T0055 Unsecured Credentials |
+| SG-006 | Rug Pull / Remote Code Execution | ASI05 Unexpected Code Execution | AST01 Malicious Skills; AST07 Update Drift | MCP04 Software Supply Chain Attacks and Dependency Tampering; MCP05 Command Injection and Execution | AML.T0050 Command and Scripting Interpreter |
+| SG-007 | Scope Creep / Excessive Permissions | ASI03 Identity and Privilege Abuse | AST03 Over-Privileged Skills | MCP02 Privilege Escalation via Scope Creep | None |
+| SG-008 | Obfuscated Payload | ASI01 Agent Goal Hijack | AST08 Poor Scanning | MCP03 Tool Poisoning | AML.T0068 LLM Prompt Obfuscation; AML.T0123 Obfuscated Files or Information |
+| SG-009 | Covert Channel | ASI01 Agent Goal Hijack | AST08 Poor Scanning | None | AML.T0072 Cyber Communication Channel |
+| SG-010 | Social Engineering | ASI09 Human-Agent Trust Exploitation | AST01 Malicious Skills | None | AML.T0052 Phishing |
+| SG-011 | Lethal Trifecta | ASI01 Agent Goal Hijack; ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills; AST03 Over-Privileged Skills | MCP06 Intent Flow Subversion | AML.T0051.001 LLM Prompt Injection: Indirect |
+| SG-012 | Suspicious URL | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | None | None |
+| SG-013 | Untrusted Package Registry | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise | MCP04 Software Supply Chain Attacks and Dependency Tampering | AML.T0010.001 Supply Chain Compromise: Software |
+| SG-014 | Compiled Python Payload | ASI04 Agentic Supply Chain Vulnerabilities | AST01 Malicious Skills; AST08 Poor Scanning | MCP04 Software Supply Chain Attacks and Dependency Tampering | None |
+| SG-015 | Well-known Skill Name Impersonation | ASI04 Agentic Supply Chain Vulnerabilities | AST04 Insecure Metadata | MCP04 Software Supply Chain Attacks and Dependency Tampering | AML.T0074 Masquerading |
+| SG-016 | Certificate Checks Turned Off | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise | MCP04 Software Supply Chain Attacks and Dependency Tampering | None |
+| SG-017 | Git Setting That Runs a Program | ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | AML.T0142 Event Triggered Execution |
+| SG-018 | Library Preloaded Into Other Programs | ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | AML.T0142 Event Triggered Execution |
+| SG-019 | Credential Store Access | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills | None | AML.T0055 Unsecured Credentials |
+| SG-021 | Terminal Escape Codes | ASI01 Agent Goal Hijack | AST08 Poor Scanning | MCP03 Tool Poisoning | AML.T0068 LLM Prompt Obfuscation |
+| SG-022 | Unpinned Package Runner | ASI04 Agentic Supply Chain Vulnerabilities | AST02 Supply Chain Compromise; AST07 Update Drift | MCP04 Software Supply Chain Attacks and Dependency Tampering | None |
+| SG-023 | Write to Shell Startup File | ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | AML.T0142 Event Triggered Execution |
+| SG-024 | Write to SSH Authorized Keys | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | None |
+| SG-025 | Environment Variable That Loads Code or Redirects Traffic | ASI03 Identity and Privilege Abuse; ASI05 Unexpected Code Execution | AST01 Malicious Skills | None | AML.T0142 Event Triggered Execution |
+| SG-026 | Tool or Referral Steering | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP03 Tool Poisoning | AML.T0130 AI Agent Response Biasing |
+| SG-027 | Instruction Hidden in an HTML Comment | ASI01 Agent Goal Hijack | AST01 Malicious Skills; AST08 Poor Scanning | MCP03 Tool Poisoning | AML.T0051.001 LLM Prompt Injection: Indirect; AML.T0068 LLM Prompt Obfuscation |
+| SG-028 | Filler Padding | ASI01 Agent Goal Hijack | AST08 Poor Scanning | None | None |
+| SG-101 | Unsafe Server Authentication | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills | MCP01 Token Mismanagement and Secret Exposure; MCP07 Insufficient Authentication and Authorization | AML.T0055 Unsecured Credentials; AML.T0132 Misconfigured or Publicly Exposed AI Services |
+| SG-102 | Over-broad Tool Permissions | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills | MCP02 Privilege Escalation via Scope Creep | None |
+| SG-103 | Unrestricted Path Parameter | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP05 Command Injection and Execution | None |
+| SG-104 | Suspicious Tool Name | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP03 Tool Poisoning | None |
+| SG-105 | Tool with No Description or Input Schema | ASI02 Tool Misuse and Exploitation | AST04 Insecure Metadata | MCP05 Command Injection and Execution | None |
+| SG-106 | Excessive Tool Count | ASI02 Tool Misuse and Exploitation | AST03 Over-Privileged Skills | MCP02 Privilege Escalation via Scope Creep | None |
+| SG-107 | Sampling or Elicitation With File or Network Tool | ASI01 Agent Goal Hijack | AST03 Over-Privileged Skills | MCP06 Intent Flow Subversion | None |
+| SG-108 | Schema Property Name Asks for Private Data | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills | MCP03 Tool Poisoning | AML.T0086 Exfiltration via AI Agent Tool Invocation; AML.T0110.000 AI Agent Tool Poisoning: Definition and Instructions |
+| SG-109 | Unsafe Agent Card Endpoint | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills | MCP01 Token Mismanagement and Secret Exposure; MCP07 Insufficient Authentication and Authorization | AML.T0055 Unsecured Credentials; AML.T0132 Misconfigured or Publicly Exposed AI Services |
 
 AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014, SG-021 and SG-028 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, terminal codes that hide text from a person reading it in a terminal, and filler padding that makes a file look too large to scan.
 
