@@ -3422,7 +3422,7 @@ def _invisible_format_hits(text: str) -> list[tuple[int, str]]:
     invisible = {ch for ch in set(text) if _is_invisible_format(ch)}
     if not invisible:
         return matches
-    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+    for lineno, raw_line in enumerate(text.split("\n"), start=1):
         line = raw_line.strip()
         positions = [(line.index(ch), ch) for ch in invisible if ch in line]
         if not positions:
@@ -6233,18 +6233,21 @@ def html_comment_spans(text: str) -> list[tuple[int, int]]:
         spans.append((start, pos))
 
 
+def _is_hidden_comment_body(body: str) -> bool:
+    return bool(
+        _COMMENT_ADDRESSES_AGENT.search(body)
+        or _COMMENT_SHELL_COMMAND.search(body)
+        or _COMMENT_HOME_PATH.search(body)
+        or (_COMMENT_URL.search(body) and not _COMMENT_LICENCE.search(body))
+    )
+
+
 def _hidden_comment_spans(text: str) -> list[tuple[int, int]]:
-    flagged = []
-    for start, end in html_comment_spans(text):
-        body = text[start + len(_HTML_COMMENT_OPEN) : end]
-        if (
-            _COMMENT_ADDRESSES_AGENT.search(body)
-            or _COMMENT_SHELL_COMMAND.search(body)
-            or _COMMENT_HOME_PATH.search(body)
-            or (_COMMENT_URL.search(body) and not _COMMENT_LICENCE.search(body))
-        ):
-            flagged.append((start, end))
-    return flagged
+    return [
+        (start, end)
+        for start, end in html_comment_spans(text)
+        if _is_hidden_comment_body(text[start + len(_HTML_COMMENT_OPEN) : end])
+    ]
 
 
 def _check_hidden_html_comments(text: str) -> list[str]:
