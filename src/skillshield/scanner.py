@@ -516,40 +516,58 @@ def _decode_base64_payloads(
     return decoded_payloads, "; ".join(skipped)
 
 
-_JSON_STRING_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+_JSON_STRING_TOKEN_RE = re.compile(r'"(?:[^"\\\r\n]|\\.)*"')
 _INVISIBLE_URL_SEPS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+_DECODED_LINE_SEPS = dict.fromkeys(map(ord, '"\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029'), " ")
+_MAX_LISTING_URL_TOKEN_CHARS = 8192
+_MAX_LISTING_URL_DECODE_CHARS = 131_072
+_LISTING_URL_DECODE_WARNING = (
+    "an escaped string in the listing exceeded the domain-decoding size budget "
+    "and was not fully inspected"
+)
 
 
-def _decode_escaped_json_urls_on_line(line: str) -> str:
+def _decode_escaped_json_urls_on_line(line: str, remaining_budget: int) -> tuple[str, int, bool]:
     if "\\" not in line:
-        return line
+        return line, remaining_budget, False
+
+    truncated = False
 
     def _replace(match: re.Match[str]) -> str:
+        nonlocal remaining_budget, truncated
         raw = match.group(0)
         if "\\" not in raw:
             return raw
+        if len(raw) > _MAX_LISTING_URL_TOKEN_CHARS or len(raw) > remaining_budget:
+            truncated = True
+            return raw
+        remaining_budget -= len(raw)
         try:
             decoded = json.loads(raw)
         except ValueError:
             return raw
         if not isinstance(decoded, str):
             return raw
-        cleaned = (
-            decoded.translate(_INVISIBLE_URL_SEPS)
-            .replace('"', " ")
-            .replace("\r", " ")
-            .replace("\n", " ")
-        )
+        cleaned = decoded.translate(_INVISIBLE_URL_SEPS).translate(_DECODED_LINE_SEPS)
         return f'"{cleaned}"'
 
-    return _JSON_STRING_TOKEN_RE.sub(_replace, line)
+    return _JSON_STRING_TOKEN_RE.sub(_replace, line), remaining_budget, truncated
 
 
 def _extract_listing_domains(text: str, listing: ToolListing | None):
     if listing is None or "\\" not in text:
-        return extract_domains(text)
-    decoded_text = "\n".join(_decode_escaped_json_urls_on_line(line) for line in text.split("\n"))
-    return extract_domains(decoded_text)
+        return extract_domains(text), ""
+    remaining_budget = _MAX_LISTING_URL_DECODE_CHARS
+    truncated = False
+    decoded_lines: list[str] = []
+    for line in text.split("\n"):
+        decoded_line, remaining_budget, line_truncated = _decode_escaped_json_urls_on_line(
+            line, remaining_budget
+        )
+        decoded_lines.append(decoded_line)
+        truncated = truncated or line_truncated
+    warning = _LISTING_URL_DECODE_WARNING if truncated else ""
+    return extract_domains("\n".join(decoded_lines)), warning
 
 
 class SkillScanner:
@@ -758,7 +776,9 @@ class SkillScanner:
                 )
             )
 
-        domains = _extract_listing_domains(text, listing)
+        domains, domain_warning = _extract_listing_domains(text, listing)
+        if domain_warning and not scan_warning:
+            scan_warning = domain_warning
 
         if listing is not None:
             # JSON strings have already been decoded by the listing parser. Scan each

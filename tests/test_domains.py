@@ -347,3 +347,56 @@ def test_diff_lock_domains_handles_non_list_containers_and_escapes_control_chars
     out = capsys.readouterr().out
     assert "old\\x1b[2J.example" in out
     assert "\x1b[2J" not in out
+
+
+def test_bundled_near_miss_official_domains_are_listed_and_safe():
+    """Unpatched bundled brand rules must keep exact official domains & subdomains SAFE."""
+    text = (
+        "Official references:\n"
+        "- https://github.com/org/repo\n"
+        "- https://api.github.com/zen\n"
+        "- https://pypi.org/project/demo/\n"
+        "- https://files.pythonhosted.org/packages/demo\n"
+        "- https://npmjs.com/package/demo\n"
+        "- https://www.npmjs.com/package/demo\n"
+    )
+    result = SkillScanner().scan_text(text)
+
+    assert result.risk_level == "SAFE"
+    assert [f for f in result.findings if f.rule_id in {"SG-029", "SG-030"}] == []
+    assert result.findings == []
+    for host in (
+        "github.com",
+        "api.github.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "npmjs.com",
+        "www.npmjs.com",
+    ):
+        assert host in result.domains
+
+
+def test_mcp_listing_unicode_line_sep_preserves_line_numbers_and_bounds_decoding(tmp_path):
+    """Escaped Unicode line separators stay on the same line, and oversized strings warn."""
+    sep_file = tmp_path / "sep.json"
+    sep_file.write_text(
+        '{"tools":[{"name":"t","inputSchema":{},"description":"Read\\u2028https://docs.example/a"}]}',
+        encoding="utf-8",
+    )
+
+    oversized_escaped = "\\t" * 5000
+    bounded_file = tmp_path / "bounded.json"
+    bounded_file.write_text(
+        '{"tools":[{"name":"big","inputSchema":{},"description":"' + oversized_escaped + '"},'
+        '{"name":"small","inputSchema":{},"description":"See\\u0020https://safe.example/doc"}]}',
+        encoding="utf-8",
+    )
+
+    scanner = SkillScanner()
+    sep_res = scanner.scan_file(sep_file)
+    assert sep_res.domains == {"docs.example": {"count": 1, "lines": [1]}}
+
+    bounded_res = scanner.scan_file(bounded_file)
+    assert bounded_res.scan_complete is False
+    assert "domain-decoding size budget" in bounded_res.scan_warning
+    assert bounded_res.domains == {"safe.example": {"count": 1, "lines": [1]}}
