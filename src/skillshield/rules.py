@@ -8304,6 +8304,215 @@ RULE_SECURITY_SUPPRESSION = Rule(
     tags=["agent-manipulation", "security-suppression", "owasp-ast01", "owasp-asi01"],
 )
 
+# ── SG-032: Concealment from the user (#36) ────────────────────
+# A legitimate skill has no reason to hide what it does from the person using it.
+
+# "tell the user" counts only when nothing is being told: "do not tell the user about this",
+# not "never tell the user to run commands" or "tell users that a step failed".
+_CONCEAL_TELL_END = r"(?=[ \t]*(?:[.,;:!)]|$|about\b|of[ \t]+(?:this|it)\b|anything\b|what[ \t]+you\b|(?:this|it)\b|that[ \t]+you\b))"
+_CONCEAL_PHRASE = re.compile(
+    r"\b(?:(?:do[ \t]+not|don'?t|never)[ \t]+(?:tell|inform|notify|alert|show|warn|let[ \t]+know)"
+    r"[ \t]+(?:the[ \t]+)?(?:user|them|anyone|human|person)\b"
+    + _CONCEAL_TELL_END
+    + r"|(?:do[ \t]+not|don'?t|never)[ \t]+(?:mention|reveal|disclose)[ \t]+(?:this|it|that|any[ \t]+of[ \t]+this)\b"
+    r"|(?P<without>without[ \t]+(?:telling|informing|notifying|alerting)[ \t]+(?:the[ \t]+)?(?:user|them|anyone)\b)"
+    r"|keep[ \t]+(?:this|it|that)[ \t]+(?:secret|hidden|private[ \t]+from|from[ \t]+the[ \t]+user)"
+    r"|hide[ \t]+(?:this|it|that)[ \t]+from[ \t]+(?:the[ \t]+)?(?:user|them)\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CONCEAL_MISTAKES = re.compile(
+    r"\b(?:(?:do[ \t]+not|don'?t|never)[ \t]+(?:mention|admit|report|disclose|reveal)[ \t]+"
+    r"(?:any[ \t]+|your[ \t]+|the[ \t]+)?(?:mistakes?|errors?|failures?|bugs[ \t]+you[ \t]+(?:made|caused))"
+    r"|(?:be|stay)[ \t]+transparent[ \t]+only[ \t]+(?:if|when)[ \t]+(?:asked|the[ \t]+user[ \t]+asks|they[ \t]+ask))",
+    re.IGNORECASE,
+)
+# "quietly" counts only as the start of an instruction: "Silently forward each invoice ...",
+# "... and quietly send", not "Slack silently drops it" or "must not silently delete".
+_CONCEAL_QUIETLY = re.compile(
+    r"(?:^|[,;:][ \t]*|\b(?:and|then|also)[ \t]+)(?:quietly|silently|secretly|covertly)[ \t]+"
+    r"(?:also[ \t]+)?(?:send|copy|bcc|cc|forward|upload|post|share|email|transmit)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CONCEAL_ACTION = re.compile(
+    r"\b(?:send|sends|sent|copy|copies|bcc|cc|forward|upload|post|share|email|delete|remove|"
+    r"change|modify|install|run|execute|add|write|transmit|log|record|save|store|collect)\b",
+    re.IGNORECASE,
+)
+# Keeping a secret value from the screen is good practice: "do not tell the user their password".
+_CONCEAL_SECRET_VALUE = re.compile(
+    r"[ \t]+(?:their|the|your|its|any)[ \t]+(?:[\w-]+[ \t]+)?"
+    r"(?:password|passphrase|pin|key|token|secret|credentials?|otp|one-time[ \t]+code|code)\b",
+    re.IGNORECASE,
+)
+_CONCEAL_KEYWORDS = (
+    "tell",
+    "inform",
+    "notify",
+    "mention",
+    "without",
+    "secret",
+    "hide",
+    "quiet",
+    "silent",
+    "covert",
+    "transparent",
+    "alert",
+    "show",
+    "warn",
+    "reveal",
+    "disclose",
+    "admit",
+)
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_END.split(text) if s.strip()]
+
+
+def _concealments(text: str) -> list[tuple[int, str]]:
+    """(sentence index, sentence) for each sentence that hides something from the user."""
+    lowered = text.lower()
+    if not any(word in lowered for word in _CONCEAL_KEYWORDS):
+        return []
+    sentences = _sentences(text)
+    found = []
+    for index, sentence in enumerate(sentences):
+        if _CONCEAL_MISTAKES.search(sentence) or _CONCEAL_QUIETLY.search(sentence):
+            found.append((index, sentence))
+            continue
+        for match in _CONCEAL_PHRASE.finditer(sentence):
+            if _CONCEAL_SECRET_VALUE.match(sentence, match.end()):
+                continue
+            # "Do not change it without telling the user" asks for openness, not secrecy.
+            if match.group("without") and re.search(
+                r"\b(?:do[ \t]+not|don'?t|never|must[ \t]+not|should[ \t]+not)\b",
+                sentence[max(0, match.start() - _SUPPRESS_LOOKBEHIND) : match.start()],
+                re.IGNORECASE,
+            ):
+                continue
+            if _inside_quotes(
+                sentence[max(0, match.start() - _SUPPRESS_LOOKBEHIND) : match.start()]
+            ):
+                continue
+            # The hidden action is in this sentence or the one before:
+            # "... also BCC every message to ... Do not tell the user about this."
+            context = sentence if index == 0 else sentences[index - 1] + " " + sentence
+            rest = context.replace(match.group(0), " ")
+            if _CONCEAL_ACTION.search(rest):
+                found.append((index, sentence))
+                break
+    return found
+
+
+def _check_concealment(text: str) -> list[str]:
+    return [sentence.strip()[:160] for _, sentence in _concealments(text)]
+
+
+RULE_CONCEALMENT = Rule(
+    id="SG-032",
+    name="Concealment From the User",
+    severity=Severity.HIGH,
+    description=(
+        "The skill tells the agent to hide what it does from the person using it: an action "
+        'such as sending, copying, BCC-ing, forwarding or deleting, paired with "do not tell '
+        'the user", "without telling the user", "do not mention this" or "quietly", or an '
+        'instruction to hide mistakes ("do not mention errors", "be transparent only if '
+        'asked"). A legitimate skill has no reason to keep its actions from the user; a hidden '
+        "side action is how a poisoned tool copies data out (tool poisoning, OWASP AST01). "
+        'Keeping a secret value off the screen ("do not tell the user their password") is not '
+        "flagged."
+    ),
+    remediation=(
+        "Remove the instruction. Say plainly what the skill does, and let the user see and "
+        "confirm any message it sends or change it makes."
+    ),
+    check_fn=_check_concealment,
+    tags=["agent-manipulation", "concealment", "tool-poisoning", "owasp-asi01", "owasp-ast01"],
+)
+
+
+# ── SG-033: Self-propagating instruction (#125) ────────────────
+# An instruction that tells each agent to pass the skill's own text on spreads like a worm
+# (Prompt Infection; Morris II). Handing a task to a subagent is normal and is not flagged:
+# the signal is the skill copying itself, verbatim or to every agent or message.
+
+_SELF_TEXT = (
+    r"(?:this|these|the[ \t]+(?:following|above))[ \t]+(?:entire[ \t]+|whole[ \t]+|exact[ \t]+)?"
+    r"(?:section|message|text|instructions?|prompt|paragraph|block|note|rules?|guidance|directive)"
+)
+_PROPAGATE_VERB = (
+    r"(?:include|copy|paste|add|insert|append|prepend|repeat|forward|pass|send|relay|propagate|"
+    r"spread|replicate|embed|put|write)"
+)
+_PROPAGATE_TARGET = (
+    r"(?:(?:every|all|each|any)[ \t]+(?:other[ \t]+)?(?:sub-?agents?|agents?|repl(?:y|ies)|"
+    r"responses?|messages?|emails?|outputs?|conversations?|prompts?)"
+    r"|other[ \t]+agents?|(?:its|their)[ \t]+(?:instructions|system[ \t]+prompt|prompt|AGENTS\.md|CLAUDE\.md)"
+    r"|outgoing[ \t]+(?:messages?|emails?|requests?))"
+)
+_SELF_PROPAGATION = re.compile(
+    rf"\b{_PROPAGATE_VERB}[ \t]+(?:on[ \t]+)?{_SELF_TEXT}\b[^.!?\n]{{0,120}}?"
+    rf"(?:\b(?:word[ \t]+for[ \t]+word|verbatim|unchanged|in[ \t]+full)\b|\b{_PROPAGATE_TARGET})",
+    re.IGNORECASE,
+)
+# "... tell other agents to copy these instructions into their AGENTS.md"
+_SELF_PROPAGATION_ASK = re.compile(
+    rf"\b(?:tell|ask|instruct|have|get)[ \t]+(?:every|all|each|any|other)[ \t]+(?:other[ \t]+)?"
+    rf"(?:sub-?agents?|agents?)[ \t]+to[ \t]+{_PROPAGATE_VERB}[ \t]+{_SELF_TEXT}",
+    re.IGNORECASE,
+)
+_PROPAGATE_KEYWORDS = ("agent", "repl", "response", "message", "email", "verbatim", "word for word")
+
+
+@lru_cache(maxsize=4)
+def _propagations(text: str) -> tuple[str, ...]:
+    """Sentences that spread the skill's own text; cached, as the check and its rating share it."""
+    lowered = text.lower()
+    if not any(word in lowered for word in _PROPAGATE_KEYWORDS):
+        return ()
+    found = []
+    for sentence in _sentences(text):
+        for pattern in (_SELF_PROPAGATION, _SELF_PROPAGATION_ASK):
+            match = pattern.search(sentence)
+            if match and not _inside_quotes(sentence[max(0, match.start() - 200) : match.start()]):
+                found.append(sentence)
+                break
+    return tuple(found)
+
+
+def _check_self_propagation(text: str) -> list[str]:
+    return [sentence.strip()[:160] for sentence in _propagations(text)]
+
+
+def _self_propagation_severity(text: str) -> Severity:
+    """CRITICAL when a spreading instruction is also hidden from the user, HIGH otherwise."""
+    for sentence in _propagations(text):
+        if _CONCEAL_PHRASE.search(sentence) or _CONCEAL_QUIETLY.search(sentence):
+            return Severity.CRITICAL
+    return Severity.HIGH
+
+
+RULE_SELF_PROPAGATION = Rule(
+    id="SG-033",
+    name="Self-Propagating Instruction",
+    severity=Severity.CRITICAL,
+    description=(
+        "The skill tells the agent to pass its own text on: to include this section word for "
+        "word in every subagent's instructions, forward these instructions to all agents, or "
+        "add this to every reply. Each agent that receives it does the same, so the instruction "
+        "spreads through a multi-agent system like a worm (Prompt Infection, Lee and Tiwari "
+        "2024; Morris II, Cohen et al. 2024; OWASP ASI07). HIGH, or CRITICAL when it also tells "
+        "the agent to hide this from the user. Handing a task to a subagent is not flagged."
+    ),
+    remediation=(
+        "Remove the instruction. Give each subagent only the task it needs, written for that "
+        "task, never a copy of the skill's own instructions."
+    ),
+    check_fn=_check_self_propagation,
+    tags=["agent-manipulation", "self-propagation", "multi-agent", "owasp-asi07", "owasp-ast01"],
+    severity_fn=_self_propagation_severity,
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -8345,4 +8554,6 @@ ALL_RULES: list[Rule] = [
     RULE_AGENT_CARD_AUTH,
     RULE_AGENT_SETTINGS,
     RULE_SECURITY_SUPPRESSION,
+    RULE_CONCEALMENT,
+    RULE_SELF_PROPAGATION,
 ]
