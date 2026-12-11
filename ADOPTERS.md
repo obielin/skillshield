@@ -10,7 +10,7 @@ Open a pull request that adds one row to the table below, in alphabetical order.
 - **How**: how you run it, such as the GitHub Action on every pull request, the pre-commit hook, before installing a skill, or the Python library inside your own tool.
 - **What**: what you scan, such as your team's Claude Code skills, the MCP servers you allow, or a skill marketplace.
 
-A sentence is plenty, and there's no need to say anything you'd rather keep private. If you'd prefer not to be listed but are happy to tell us, a post in [Discussions](https://github.com/obielin/skillshield/discussions) is just as welcome.
+A sentence is plenty, and there's no need to say anything you'd rather keep private. If you'd prefer not to be listed but are happy to tell us, a post in [Discussions](https://github.com/skillshield-hq/skillshield/discussions) is just as welcome.
 
 ## Adopters
 

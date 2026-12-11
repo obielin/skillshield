@@ -4375,8 +4375,11 @@ RULE_UNPINNED_PACKAGE_RUNNER = Rule(
 # ── SG-015: Well-known skill name impersonation ─────────────────
 
 _FRONTMATTER_NAME = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
+# A backslash before a line break is a line continuation, and before anything else an escape.
+# The two must not both match a backslash and a carriage return, or a run of them unclosed
+# takes exponential time.
 _NAME_FIELD = re.compile(
-    r"""^(?:name|'name'|"name")[ \t]*:[ \t]*(?P<value>"(?:\\(?:\r\n|[\r\n])[ \t]*|\\.|[^"\\\r\n])*"|'(?:''|[^'])*'|[^\r\n]*)[ \t]*(?:#[^\r\n]*)?\r?$""",
+    r"""^(?:name|'name'|"name")[ \t]*:[ \t]*(?P<value>"(?:\\(?:\r\n|[\r\n])[ \t]*|\\[^\r\n]|[^"\\\r\n])*"|'(?:''|[^'])*'|[^\r\n]*)[ \t]*(?:#[^\r\n]*)?\r?$""",
     re.MULTILINE,
 )
 
