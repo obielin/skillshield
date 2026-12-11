@@ -21,7 +21,7 @@
 
 ## Checklist
 
-- [ ] I have read [CONTRIBUTING.md](https://github.com/obielin/skillshield/blob/main/CONTRIBUTING.md)
+- [ ] I have read [CONTRIBUTING.md](https://github.com/skillshield-dev/skillshield/blob/main/CONTRIBUTING.md)
 - [ ] "Allow edits by maintainers" is turned on, so a maintainer can fix conflicts on my branch
 - [ ] If this is a new rule or feature, it has an agreed issue
 - [ ] I added a test that fails without this change

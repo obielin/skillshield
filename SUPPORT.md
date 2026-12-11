@@ -6,12 +6,12 @@ SkillShield is maintained in limited time. This page shows where to go so your q
 
 | You want to | Go to |
 |---|---|
-| Report something that is broken | [Issues](https://github.com/obielin/skillshield/issues/new/choose): **Bug report** |
-| Report a safe skill that was flagged | [Issues](https://github.com/obielin/skillshield/issues/new/choose): **False positive** |
-| Report a malicious skill that was not flagged | [Issues](https://github.com/obielin/skillshield/issues/new/choose): **Detection gap** |
-| Propose a new rule | [Issues](https://github.com/obielin/skillshield/issues/new/choose): **New rule proposal** |
-| Suggest a feature | [Issues](https://github.com/obielin/skillshield/issues/new/choose): **Feature request** |
-| Ask how to do something | [Discussions](https://github.com/obielin/skillshield/discussions) |
+| Report something that is broken | [Issues](https://github.com/skillshield-dev/skillshield/issues/new/choose): **Bug report** |
+| Report a safe skill that was flagged | [Issues](https://github.com/skillshield-dev/skillshield/issues/new/choose): **False positive** |
+| Report a malicious skill that was not flagged | [Issues](https://github.com/skillshield-dev/skillshield/issues/new/choose): **Detection gap** |
+| Propose a new rule | [Issues](https://github.com/skillshield-dev/skillshield/issues/new/choose): **New rule proposal** |
+| Suggest a feature | [Issues](https://github.com/skillshield-dev/skillshield/issues/new/choose): **Feature request** |
+| Ask how to do something | [Discussions](https://github.com/skillshield-dev/skillshield/discussions) |
 | Report a vulnerability in SkillShield | Privately, as described in [SECURITY.md](SECURITY.md) |
 
 ## Before you open an issue

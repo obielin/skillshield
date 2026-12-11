@@ -11,7 +11,7 @@ body:
     attributes:
       label: Before you start
       options:
-        - label: I agree to follow the [Code of Conduct](https://github.com/obielin/skillshield/blob/main/CODE_OF_CONDUCT.md)
+        - label: I agree to follow the [Code of Conduct](https://github.com/skillshield-dev/skillshield/blob/main/CODE_OF_CONDUCT.md)
           required: true
         - label: I checked that no existing rule (`skillshield rules`) already covers this
           required: true

@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- A Docker image, `ghcr.io/obielin/skillshield`, published with each release for Intel and Arm. It runs as a user without root rights, needs no network access, and has a signed build record. Pull requests that change it build the image and check it flags a bad skill.
+- A Docker image, `ghcr.io/skillshield-dev/skillshield`, published with each release for Intel and Arm. It runs as a user without root rights, needs no network access, and has a signed build record. Pull requests that change it build the image and check it flags a bad skill.
 
 
 - AGENTS.md sums up the repository's rules for AI coding agents and the people directing them: the checks to run, safe test samples, the performance budget, the changelog line, and what a new rule or a closed detection gap has to update.
@@ -40,6 +40,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- SkillShield moved to the `skillshield-dev` organisation on GitHub: the repository is `skillshield-dev/skillshield`, the Action is `uses: skillshield-dev/skillshield@v1`, and the Docker image is `ghcr.io/skillshield-dev/skillshield`. Old links and `uses: obielin/skillshield@v1` redirect to the new address.
 - Every GitHub Action in the workflows is pinned to a commit, with its version in a comment, so a moved tag cannot change what runs. Dependabot updates the pins weekly in one grouped pull request, and watches the Docker image's base. The CI and publish workflows give their jobs read-only access by default; only the publish step can write.
 - Releases are signed: the publish workflow records where each file was built, so `gh attestation verify` can check a file from PyPI or the release page, and attaches the files to the GitHub release. SECURITY.md explains how to check one.
 - CONTRIBUTING.md says how SkillShield is used and how often work is merged and released, and SECURITY.md promises a reply to a vulnerability report within 72 hours, down from 7 days.
