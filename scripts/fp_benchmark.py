@@ -1,15 +1,29 @@
-"""Experimental, local-only measurement core; no corpus acquisition or publication."""
+"""How often SkillShield flags skills that are known to be safe (#70).
+
+The measurement core (Observation, scan_skill, summarize) scans local folders and never
+touches the network. ``run_corpus`` and the command line below fetch the public skill
+repositories listed in ``scripts/fp_corpus.json`` at their pinned commits with git, then
+hand each skill to the core. Fetching is the only network use, and the scanner itself
+stays offline.
+
+    python scripts/fp_benchmark.py --out fp-report.json --markdown fp-report.md
+"""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 import stat
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from skillshield.lock import find_skills
 from skillshield.rules import Severity
 from skillshield.scanner import SkillScanner
 
@@ -295,3 +309,157 @@ def normalized_bytes(report: dict) -> bytes:
     return (
         json.dumps(report, sort_keys=True, ensure_ascii=True, indent=2, allow_nan=False) + "\n"
     ).encode("utf-8")
+
+
+# ── Running the benchmark on the pinned public corpus ──────────────
+
+CORPUS_FILE = Path(__file__).with_name("fp_corpus.json")
+REVIEWS_FILE = Path(__file__).with_name("fp_reviews.json")
+_HEX = set("0123456789abcdef")
+
+
+def load_corpus(path: Path = CORPUS_FILE) -> list[dict]:
+    """The repositories to measure: each has repo and a full commit, or a local path."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data["repositories"]
+    for entry in entries:
+        if "path" not in entry:
+            commit = entry.get("commit", "")
+            if len(commit) != 40 or not set(commit) <= _HEX:
+                raise ValueError(f"{entry.get('repo')}: pin a full 40-character commit")
+        if not str(entry.get("rationale", "")).strip():
+            raise ValueError(f"{entry.get('repo') or entry.get('path')}: say why it is safe")
+    return entries
+
+
+def load_reviews(path: Path = REVIEWS_FILE) -> dict[str, dict[tuple[str, str], Review]]:
+    """Verdicts on findings, keyed by skill and then by (file, rule). Missing file: none."""
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    reviews: dict[str, dict[tuple[str, str], Review]] = {}
+    for item in data.get("reviews", []):
+        key = (item["path"], item["rule_id"])
+        reviews.setdefault(item["skill_id"], {})[key] = Review(item["verdict"], item["rationale"])
+    return reviews
+
+
+def fetch(entry: dict, cache: Path) -> Path:
+    """A checkout of the entry's repository at its pinned commit, made with git."""
+    if "path" in entry:
+        return Path(entry["path"])
+    target = cache / entry["repo"].replace("/", "__") / entry["commit"]
+    if (target / ".git").is_dir():
+        return target
+    target.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(target), *args], check=True, env=env)
+
+    git("init", "-q")
+    git("fetch", "-q", "--depth", "1", f"https://github.com/{entry['repo']}", entry["commit"])
+    git("checkout", "-q", "FETCH_HEAD")
+    return target
+
+
+def run_corpus(
+    entries: list[dict],
+    cache: Path,
+    reviews: dict[str, dict[tuple[str, str], Review]] | None = None,
+) -> dict:
+    """Scan every skill in every repository and summarise the observations.
+
+    Each repository is published by a team that maintains it, so its skills are
+    labelled negative (safe). A skill the core cannot inventory (a link, a nested
+    skill, or more files than it reads) is kept as excluded with the reason.
+    """
+    reviews = reviews or {}
+    rows: list[Observation] = []
+    for entry in entries:
+        root = fetch(entry, cache)
+        name = entry.get("repo") or root.name
+        for skill in find_skills(root):
+            relative = skill.relative_to(root).as_posix()
+            skill_id = f"{name}/{relative}" if relative != "." else name
+            try:
+                rows.append(
+                    scan_skill(
+                        skill,
+                        skill_id,
+                        "negative",
+                        entry["rationale"],
+                        reviews.get(skill_id, {}),
+                    )
+                )
+            except ValueError as exc:
+                rows.append(
+                    Observation(skill_id, "negative", entry["rationale"], excluded=str(exc))
+                )
+    report = summarize(rows)
+    report["corpus"] = [
+        {key: entry[key] for key in ("repo", "commit", "path") if key in entry} for entry in entries
+    ]
+    return report
+
+
+def _percent(value: dict) -> str:
+    if value["rate"] is None:
+        return "n/a"
+    return f"{value['numerator']} of {value['denominator']} ({value['rate']:.1%})"
+
+
+def markdown(report: dict, date: str) -> str:
+    """A short dated summary for docs/false-positives.md and the workflow summary."""
+    counts = report["counts"]
+    lines = [
+        f"### Results on {date}",
+        "",
+        f"{counts['successful']} skills scanned from {len(report['corpus'])} repositories; "
+        f"{counts['excluded']} could not be measured and {counts['failed']} failed.",
+        "",
+        "| Skills flagged at | Count |",
+        "|---|---|",
+    ]
+    for severity in ("critical", "high", "medium", "low"):
+        lines.append(
+            f"| {severity.upper()} or above | {_percent(report['thresholds'][severity]['alert_rate'])} |"
+        )
+    lines += ["", "| Rule | Skills | Findings |", "|---|---|---|"]
+    ranked = sorted(report["by_rule"].items(), key=lambda item: (-item[1]["skills"], item[0]))
+    for rule, row in ranked:
+        lines.append(f"| {rule} | {row['skills']} | {row['finding_groups']} |")
+    lines += ["", "| Repository | Commit |", "|---|---|"]
+    for entry in report["corpus"]:
+        if "repo" in entry:
+            lines.append(
+                f"| [{entry['repo']}](https://github.com/{entry['repo']}) | `{entry['commit'][:12]}` |"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--corpus", type=Path, default=CORPUS_FILE)
+    parser.add_argument("--reviews", type=Path, default=REVIEWS_FILE)
+    parser.add_argument("--cache", type=Path, help="Where to keep the checkouts")
+    parser.add_argument("--out", type=Path, help="Write the full report as JSON")
+    parser.add_argument("--markdown", type=Path, help="Write the dated summary as Markdown")
+    parser.add_argument("--date", default="", help="The date for the summary (default: today)")
+    args = parser.parse_args(argv)
+    from datetime import date
+
+    with tempfile.TemporaryDirectory() as scratch:
+        cache = args.cache or Path(scratch)
+        report = run_corpus(load_corpus(args.corpus), cache, load_reviews(args.reviews))
+    if args.out:
+        args.out.write_bytes(normalized_bytes(report))
+    summary = markdown(report, args.date or date.today().isoformat())
+    if args.markdown:
+        args.markdown.write_text(summary, encoding="utf-8")
+    sys.stdout.write(summary)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

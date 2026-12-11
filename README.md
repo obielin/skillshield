@@ -186,6 +186,7 @@ SG-001 to SG-013, SG-015 to SG-019, SG-021 to SG-028 and SG-031 are text rules. 
 - [Output formats](docs/output.md): text, JSON and SARIF, field by field
 - [Running in CI](docs/ci.md): the GitHub Action, code scanning and other CI systems
 - [Threat coverage](docs/threat-coverage.md): reported attacks on agent skills, and which ones SkillShield catches
+- [False positives](docs/false-positives.md): how often safe skills from well-known publishers are flagged, measured weekly
 - [Changelog](CHANGELOG.md) and [roadmap](ROADMAP.md)
 
 ## Limitations
@@ -196,7 +197,7 @@ SkillShield matches known patterns. It is a first line of defence, not a guarant
 - **Only the listed English, Chinese, Japanese, Korean, Arabic, Russian, Italian, French, Spanish, Portuguese, German and Hindi phrasing is matched.** The same instruction in another language is not flagged yet (#66), and rewording it also switches off the lethal-trifecta rule (#67).
 - **Hidden characters are not yet removed before matching.** Zero-width characters inside a word, or lookalike letters from other alphabets, can stop a rule from matching.
 - **Some techniques have no rule yet**, such as leaking data through a markdown image URL, or an instruction that waits for a trigger word.
-- **Documentation about attacks can be flagged.** A guide that quotes an attack phrase as an example may be reported as if it were an attack.
+- **Ordinary skills are often flagged.** On 11 December 2026, 172 of 881 skills (19.5%) from eight well-known public skill repositories had a HIGH or CRITICAL finding, mostly on documentation that names an attack or a secret rather than doing it. [docs/false-positives.md](docs/false-positives.md) has the measurement, how to repeat it, and what is behind it.
 
 [docs/threat-coverage.md](docs/threat-coverage.md) lists the attack techniques reported against agent skills in 2025–2026, with sources, and what SkillShield covers today. `tests/test_redteam.py` holds a corpus of realistic attacks and safe look-alikes. Each technique SkillShield does not catch yet is marked as a known gap and has an open issue labelled `detection-gap`. Fixing one is a good way to contribute.
 
