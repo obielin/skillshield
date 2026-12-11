@@ -4,7 +4,7 @@
 
 **Do not open a public issue for a vulnerability in SkillShield.**
 
-Report it privately through GitHub: go to the [Security tab](https://github.com/obielin/skillshield/security), select **Report a vulnerability**, and include:
+Report it privately through GitHub: go to the [Security tab](https://github.com/skillshield-hq/skillshield/security), select **Report a vulnerability**, and include:
 
 1. what the vulnerability is;
 2. the steps or file that reproduce it;
@@ -43,7 +43,7 @@ Every release is built and published by the [publish workflow](.github/workflows
 
 ```bash
 pip download skillshield==1.5.0 --no-deps -d check
-gh attestation verify check/skillshield-1.5.0-py3-none-any.whl --repo obielin/skillshield
+gh attestation verify check/skillshield-1.5.0-py3-none-any.whl --repo skillshield-hq/skillshield
 ```
 
 A file that was not built by this repository's workflow fails the check. PyPI shows the same record on each file's page, under "Provenance".

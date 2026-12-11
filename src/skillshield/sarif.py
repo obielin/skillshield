@@ -22,7 +22,7 @@ _SARIF_SCHEMA = (
 )
 _TOOL_NAME = "skillshield"
 _TOOL_VERSION = __version__
-_TOOL_INFO_URI = "https://github.com/obielin/skillshield"
+_TOOL_INFO_URI = "https://github.com/skillshield-hq/skillshield"
 
 # Map skillshield Severity to SARIF level
 _SEVERITY_TO_LEVEL: dict[Severity, str] = {
