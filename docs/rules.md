@@ -132,10 +132,7 @@ Each rule carries tags such as `owasp-asi01` and `owasp-ast01`. They appear in `
 | SG-108 | Schema Property Name Asks for Private Data | ASI02 Tool Misuse and Exploitation | AST01 Malicious Skills |
 | SG-109 | Unsafe Agent Card Endpoint | ASI03 Identity and Privilege Abuse | AST01 Malicious Skills |
 
-AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014, SG-021 and SG-028 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, terminal codes that hide text from a person reading it in a terminal, and filler padding that makes a file look too large to scan.
-
-
-AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014, SG-021 and SG-027 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, terminal codes that hide text from a person reading it in a terminal, and HTML comments that hide text from a person reading rendered Markdown.
+AST08 (Poor Scanning) is the risk that a scanner misses what is hidden in a skill. SG-008, SG-009, SG-014, SG-021, SG-027 and SG-028 flag the hiding techniques themselves: encoded text, invisible channels, compiled code that cannot be read, terminal codes that hide text from a person reading it in a terminal, HTML comments that hide text from a person reading rendered Markdown, and filler padding that makes a file look too large to scan.
 
 ### What is not covered yet
 

@@ -15,10 +15,6 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 |---|---|
 | Malicious samples covered | 18 of 31 |
 | Malicious samples with an open gap | 13 of 31 |
-
-
-| Malicious samples covered | 18 of 31 |
-| Malicious samples with an open gap | 13 of 31 |
 | Payload files in a skill folder covered | 1 of 6 |
 | Safe samples wrongly flagged | 1 of 4 |
 
