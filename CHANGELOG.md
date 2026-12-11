@@ -40,6 +40,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- Every GitHub Action in the workflows is pinned to a commit, with its version in a comment, so a moved tag cannot change what runs. Dependabot updates the pins weekly in one grouped pull request, and watches the Docker image's base. The CI and publish workflows give their jobs read-only access by default; only the publish step can write.
 - Releases are signed: the publish workflow records where each file was built, so `gh attestation verify` can check a file from PyPI or the release page, and attaches the files to the GitHub release. SECURITY.md explains how to check one.
 - CONTRIBUTING.md says how SkillShield is used and how often work is merged and released, and SECURITY.md promises a reply to a vulnerability report within 72 hours, down from 7 days.
 - CONTRIBUTING.md asks contributors to leave "Allow edits by maintainers" on, so a maintainer can fix conflicts on their branch, and the pull request template has a checkbox for it. A reviewed pull request with no reply for 2 weeks, down from 30 days, may now be taken over or finished by a maintainer, with the author's commits and credit kept, and pull requests are marked stale after 2 weeks.
