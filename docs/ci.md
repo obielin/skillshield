@@ -1,6 +1,6 @@
 # Running SkillShield in CI
 
-The GitHub Action, GitHub code scanning, the Docker image, and other CI systems.
+The GitHub Action, GitHub code scanning, the Docker image, a pre-commit hook, and other CI systems.
 
 
 The GitHub Action, GitHub code scanning, a pre-commit hook, and other CI systems.
