@@ -1,6 +1,9 @@
 # Running SkillShield in CI
 
-The GitHub Action, GitHub code scanning, and other CI systems.
+The GitHub Action, GitHub code scanning, the Docker image, a pre-commit hook, and other CI systems.
+
+
+The GitHub Action, GitHub code scanning, a pre-commit hook, and other CI systems.
 
 
 ## GitHub Action
@@ -17,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: obielin/skillshield@v1
+      - uses: skillshield-hq/skillshield@v1
         with:
           path: skills
 ```
@@ -56,7 +59,7 @@ jobs:
       security-events: write   # needed to upload SARIF
     steps:
       - uses: actions/checkout@v7
-      - uses: obielin/skillshield@v1
+      - uses: skillshield-hq/skillshield@v1
         id: skillshield
         with:
           path: skills
@@ -68,6 +71,42 @@ jobs:
 ```
 
 The `if:` line uploads the report even when the scan step fails because of findings, and skips the upload when the scan stopped before writing a report. Findings then show under **Security > Code scanning alerts**, linked to the file and line.
+
+## Docker
+
+Each release is also published as a container image, for Intel and Arm, so SkillShield runs where Python isn't installed. Mount the folder to scan at `/scan`:
+
+```bash
+docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-hq/skillshield scan .
+docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-hq/skillshield scan skills --format sarif > skillshield.sarif
+```
+
+Every scan option works the same way. Commands that write a file into the folder, such as `lock` and `accept`, need your own user: add `--user "$(id -u):$(id -g)"` after `--rm`. Use a version tag such as `ghcr.io/skillshield-hq/skillshield:1.5.0` for repeatable builds; `latest` follows the newest release. The image runs as a user without root rights, needs no network access, and carries a signed record of the release it was built from, which `gh attestation verify oci://ghcr.io/skillshield-hq/skillshield:1.5.0 --repo skillshield-hq/skillshield` checks.
+
+
+## Pre-commit
+
+[pre-commit](https://pre-commit.com) runs SkillShield on the skill files in each commit, before the commit is made. Add this to `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/skillshield-hq/skillshield
+    rev: v1.5.0
+    hooks:
+      - id: skillshield
+```
+
+Then run `pre-commit install` once. A commit with a HIGH or CRITICAL file stops, and the report says why.
+
+The hook checks `SKILL.md` files anywhere, agent rule files (`.cursorrules`, `.windsurfrules`, `.roorules`, `.rules`), and every text file under a `skills`, `.claude`, `.cursor`, `.clinerules`, `.roo`, `.agents`, `.codex` or `.gemini` folder. To check other files, or to change when it fails, set `files` or `args`:
+
+```yaml
+      - id: skillshield
+        files: ^agents/
+        args: [--fail-on, medium, --ignore-file, .skillshield-ignore]
+```
+
+`skillshield scan` takes any number of files and folders, so the hook reports on all of them at once. `--ignore-file` applies here as it does to a scan you run yourself (see [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding)).
 
 ## Other CI systems
 

@@ -10,8 +10,10 @@ Reference: https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_from_bytes
 
 from skillshield import __version__
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
@@ -22,7 +24,7 @@ _SARIF_SCHEMA = (
 )
 _TOOL_NAME = "skillshield"
 _TOOL_VERSION = __version__
-_TOOL_INFO_URI = "https://github.com/obielin/skillshield"
+_TOOL_INFO_URI = "https://github.com/skillshield-hq/skillshield"
 
 # Map skillshield Severity to SARIF level
 _SEVERITY_TO_LEVEL: dict[Severity, str] = {
@@ -59,18 +61,19 @@ def _artifact_uri(skill_name: str) -> str:
     """
     Normalise a skill_name to a URI suitable for SARIF artifactLocation.
 
-    Absolute paths (installed skills) become percent-encoded ``file:`` URIs so
-    spaces, ``#``, and other reserved characters keep their meaning. Relative
-    skill names keep the plain forward-slash form that GitHub path-matching
-    expects.
+    Absolute paths become ``file:`` URIs. Relative paths are percent-encoded
+    without losing their forward-slash separators. The stdin label is not
+    a file path.
     """
+    if skill_name == "<stdin>":
+        return skill_name
     path = Path(skill_name)
     try:
         if path.is_absolute():
             return path.as_uri()
     except (OSError, ValueError):
         pass
-    return skill_name.replace("\\", "/")
+    return quote_from_bytes(os.fsencode(skill_name.replace("\\", "/")))
 
 
 def results_to_sarif(results: list[SkillScanResult]) -> dict[str, Any]:

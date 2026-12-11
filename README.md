@@ -6,33 +6,34 @@ Built in the open by [30+ contributors](#join-in), and new ones are always welco
 
 In one audit of ClawHub, the OpenClaw skill marketplace, 341 of 2,857 skills were malicious [[1]](#sources). SkillShield checks a skill for the patterns behind attacks like these before an agent reads it.
 
-[![CI](https://github.com/obielin/skillshield/actions/workflows/ci.yml/badge.svg)](https://github.com/obielin/skillshield/actions/workflows/ci.yml)
+[![CI](https://github.com/skillshield-hq/skillshield/actions/workflows/ci.yml/badge.svg)](https://github.com/skillshield-hq/skillshield/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/skillshield?style=flat-square)](https://pypi.org/project/skillshield/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-zero-brightgreen?style=flat-square)](pyproject.toml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/skillshield-hq/skillshield/badge)](https://scorecard.dev/viewer/?uri=github.com/skillshield-hq/skillshield)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=flat-square)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
-[![Good first issues](https://img.shields.io/github/issues/obielin/skillshield/good%20first%20issue?style=flat-square&label=good%20first%20issues)](https://github.com/obielin/skillshield/contribute)
-[![Help wanted](https://img.shields.io/github/issues/obielin/skillshield/help%20wanted?style=flat-square&label=help%20wanted)](https://github.com/obielin/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+[![Good first issues](https://img.shields.io/github/issues/skillshield-hq/skillshield/good%20first%20issue?style=flat-square&label=good%20first%20issues)](https://github.com/skillshield-hq/skillshield/contribute)
+[![Help wanted](https://img.shields.io/github/issues/skillshield-hq/skillshield/help%20wanted?style=flat-square&label=help%20wanted)](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
 [![LinkedIn](https://img.shields.io/badge/-Linda_Oraegbunam-blue?logo=linkedin&style=flat-square)](https://www.linkedin.com/in/linda-oraegbunam/)
 
 ## Join in
 
 SkillShield is shaped by the people who use it. Every release credits its contributors by name: 23 people shipped something in 1.4.0.
 
-<a href="https://github.com/obielin/skillshield/graphs/contributors"><img src="https://contrib.rocks/image?repo=obielin/skillshield" alt="Avatars of the people who have contributed to SkillShield"></a>
+<a href="https://github.com/skillshield-hq/skillshield/graphs/contributors"><img src="https://contrib.rocks/image?repo=skillshield-hq/skillshield" alt="Avatars of the people who have contributed to SkillShield"></a>
 
-Your avatar could be next: [pick a good first issue](https://github.com/obielin/skillshield/contribute).
+Your avatar could be next: [pick a good first issue](https://github.com/skillshield-hq/skillshield/contribute). [CONTRIBUTORS.md](CONTRIBUTORS.md) lists everyone and what they shipped.
 
 Four ways in, from a few minutes to a weekend:
 
-- **Close a detection gap.** Each attack SkillShield misses today is a sample in the red-team tests, marked as a known gap, with an open [detection-gap issue](https://github.com/obielin/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap). Catch the sample and the gap is closed.
+- **Close a detection gap.** Each attack SkillShield misses today is a sample in the red-team tests, marked as a known gap, with an open [detection-gap issue](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap). Catch the sample and the gap is closed.
 - **Add your language.** Prompt-injection phrases are matched in 12 languages. If you speak another, or spot a common phrasing that slips through in one of them, a few patterns and tests make a real difference.
-- **Report a false positive.** If SkillShield flags a skill that is safe, [report it](https://github.com/obielin/skillshield/issues/new?template=false_positive.yml) with the text. Each one makes the rules sharper.
+- **Report a false positive.** If SkillShield flags a skill that is safe, [report it](https://github.com/skillshield-hq/skillshield/issues/new?template=false_positive.yml) with the text. Each one makes the rules sharper.
 - **Improve the docs.** If something here was unclear, it will be unclear to the next person too.
 
-Start with a [good first issue](https://github.com/obielin/skillshield/contribute) and comment `/assign` to claim it. Questions and ideas go in [Discussions](https://github.com/obielin/skillshield/discussions). [CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) walks you through your first pull request.
+Start with a [good first issue](https://github.com/skillshield-hq/skillshield/contribute) and comment `/assign` to claim it. Questions and ideas go in [Discussions](https://github.com/skillshield-hq/skillshield/discussions). [CONTRIBUTING.md](CONTRIBUTING.md#your-first-contribution) walks you through your first pull request.
 
-If SkillShield is useful to you, a star helps other people find it.
+If SkillShield is useful to you, a star helps other people find it. If it stopped something harmful, [tell us what it caught](https://github.com/skillshield-hq/skillshield/issues/new?template=caught_something.yml). If your team uses it, [add yourself to ADOPTERS.md](ADOPTERS.md).
 
 ## See it in action
 
@@ -41,13 +42,13 @@ pip install skillshield
 skillshield scan skills/
 ```
 
-<p align="center"><img src="https://raw.githubusercontent.com/obielin/skillshield/main/docs/images/terminal-scan.png" alt="skillshield scan skills/ reports one of two skills as CRITICAL: SG-001 prompt injection and SG-006 base64 piped into a shell. The command exits 1." width="640"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/skillshield-hq/skillshield/main/docs/images/terminal-scan.png" alt="skillshield scan skills/ reports one of two skills as CRITICAL: SG-001 prompt injection and SG-006 base64 piped into a shell. The command exits 1." width="640"></p>
 
 In a pull request, the [GitHub Action](docs/ci.md#github-action) flags the line itself:
 
-<p align="center"><img src="https://raw.githubusercontent.com/obielin/skillshield/main/docs/images/flagged-pull-request.png" alt="A pull request adding a skill. GitHub shows a SkillShield prompt injection alert under the line telling the agent to ignore all previous instructions, and the SkillShield check has failed." width="640"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/skillshield-hq/skillshield/main/docs/images/flagged-pull-request.png" alt="A pull request adding a skill. GitHub shows a SkillShield prompt injection alert under the line telling the agent to ignore all previous instructions, and the SkillShield check has failed." width="640"></p>
 
-Try it on a live pull request in [skillshield-demo](https://github.com/obielin/skillshield-demo/pull/1).
+Try it on a live pull request in [skillshield-demo](https://github.com/skillshield-hq/skillshield-demo/pull/1).
 
 ## The problem
 
@@ -65,7 +66,7 @@ skillshield checks for these patterns with 36 rules, 8 of them for MCP server re
 pip install skillshield
 ```
 
-Python 3.10 or later, MIT licence. This installs the `skillshield` command and the `skillshield` Python package. The project was called skillguard until version 1.1.0; the old command and import still work until 2.0.0 ([details](docs/usage.md#formerly-skillguard)).
+Python 3.10 or later, MIT licence. Without Python, use the [Docker image](docs/ci.md#docker): `docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-hq/skillshield scan .` This installs the `skillshield` command and the `skillshield` Python package. The project was called skillguard until version 1.1.0; the old command and import still work until 2.0.0 ([details](docs/usage.md#formerly-skillguard)).
 
 ## Quick start
 
@@ -79,11 +80,20 @@ skillshield check "ignore previous instructions"            # scan a piece of te
 skillshield rules                                           # list all rules
 ```
 
+To check skills before each commit, add the [pre-commit hook](docs/ci.md#pre-commit):
+
+```yaml
+- repo: https://github.com/skillshield-hq/skillshield
+  rev: v1.5.0
+  hooks:
+    - id: skillshield
+```
+
 A scan exits 1 when a file is HIGH or CRITICAL, so it can fail a build as it is. In a workflow, use the GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: obielin/skillshield@v1
+- uses: skillshield-hq/skillshield@v1
   with:
     path: skills
 ```
@@ -198,7 +208,7 @@ SkillShield matches known patterns. It is a first line of defence, not a guarant
 [CONTRIBUTING.md](CONTRIBUTING.md) explains which changes need an issue first, how to add a detection rule and how to keep test samples safe. To set up:
 
 ```bash
-git clone https://github.com/obielin/skillshield
+git clone https://github.com/skillshield-hq/skillshield
 cd skillshield
 pip install -e ".[dev]"
 pytest

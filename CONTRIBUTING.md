@@ -54,7 +54,7 @@ If an issue already exists, link it in your PR with `Fixes #123`.
 
 Closing a detection gap is a good first pull request: the test is already written, so you know when you are done.
 
-1. Open the [detection-gap issues](https://github.com/obielin/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
+1. Open the [detection-gap issues](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
 2. Comment `/assign` on it.
 3. Find the sample or samples the issue names in `tests/fixtures/redteam/malicious/`. A few issues are about a whole skill folder: their samples are in `tests/fixtures/redteam/skill-folder/`, listed in `FOLDER_GAPS`.
 4. Run `pytest tests/test_redteam.py -k <sample name>` and see it reported as `xfailed`: SkillShield misses it today.
@@ -167,7 +167,7 @@ To adopt it, open a new PR that keeps the original commits, so git keeps the aut
 
 ## AI-assisted contributions
 
-You may use AI tools to help write code, tests or descriptions. You are still the author:
+You may use AI tools to help write code, tests or descriptions. If you work with a coding agent, point it at [AGENTS.md](AGENTS.md), which sums up the rules on this page. You are still the author:
 
 - you must understand every line you submit and be able to answer questions about it;
 - you must have run the checks yourself;
