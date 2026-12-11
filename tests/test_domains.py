@@ -18,14 +18,20 @@ def _run_cli(monkeypatch, *args):
     return exit_info.value.code
 
 
-def _patch_trusted_example_brands(monkeypatch):
+def _patch_reserved_domain_policy(monkeypatch):
+    monkeypatch.setattr(
+        domain_helpers,
+        "_MULTI_TENANT_HOSTING_SUFFIXES",
+        frozenset({"tenant-host.example", "pages-host.test"}),
+    )
     monkeypatch.setattr(
         domain_helpers,
         "_load_brand_domains",
         lambda: {
-            "trusted": ("trusted.example",),
-            "pkg": ("pkg.test",),
+            "trusted": ("trusted.example", "tenant-host.example"),
+            "pkg": ("pkg.test", "pages-host.test"),
             "registry": ("registry.example",),
+            "cloudbrand": ("cloudbrand.example",),
         },
     )
 
@@ -53,11 +59,12 @@ def test_mixed_script_host_is_flagged_low():
     assert ids["SG-029"].severity.value == "low"
 
 
-def test_brand_lookalike_host_is_flagged_medium():
+def test_brand_lookalike_host_is_flagged_medium(monkeypatch):
+    _patch_reserved_domain_policy(monkeypatch)
     scanner = SkillScanner()
     text = (
-        "Authorize at https://github-login.example/oauth\n"
-        "Or install from https://pypi-mirror.example/simple\n"
+        "Authorize at https://trusted-login.example/oauth\n"
+        "Or install from https://pkg-mirror.example/simple\n"
     )
     result = scanner.scan_text(text, name="SKILL.md")
 
@@ -67,12 +74,14 @@ def test_brand_lookalike_host_is_flagged_medium():
     assert ids["SG-030"].severity.value == "medium"
 
 
-def test_multi_tenant_and_idn_subdomains_are_flagged_properly():
+def test_multi_tenant_and_idn_subdomains_are_flagged_properly(monkeypatch):
+    _patch_reserved_domain_policy(monkeypatch)
     scanner = SkillScanner()
 
     for url in (
-        "https://github-login.pages.dev/setup",
-        "https://stripe-verify.vercel.app/docs",
+        "https://cloudbrand-login.tenant-host.example/setup",
+        "https://trusted-verify.pages-host.test/docs",
+        "https://trusted-auth.tenant-host.example/login",
     ):
         result = scanner.scan_text(f"Docs: {url}\n", name="SKILL.md")
         ids = {f.rule_id: f for f in result.findings}
@@ -80,8 +89,8 @@ def test_multi_tenant_and_idn_subdomains_are_flagged_properly():
         assert ids["SG-030"].severity.value == "medium", url
 
     for url in (
-        "https://xn--stch.github.io/start",
-        "https://xn--demo.github.com/docs",
+        "https://xn--stch.tenant-host.example/start",
+        "https://xn--demo.trusted.example/docs",
     ):
         result = scanner.scan_text(f"Docs: {url}\n", name="SKILL.md")
         ids = {f.rule_id: f for f in result.findings}
@@ -90,7 +99,7 @@ def test_multi_tenant_and_idn_subdomains_are_flagged_properly():
 
 
 def test_near_miss_official_domains_are_listed_and_not_flagged(monkeypatch):
-    _patch_trusted_example_brands(monkeypatch)
+    _patch_reserved_domain_policy(monkeypatch)
     scanner = SkillScanner()
     text = (
         "Source: https://trusted.example/org/repo and https://api.trusted.example/zen\n"
@@ -112,7 +121,7 @@ def test_near_miss_official_domains_are_listed_and_not_flagged(monkeypatch):
 def test_list_domains_cli_outputs_text_and_json_with_counts_files_and_lines(
     tmp_path, monkeypatch, capsys
 ):
-    _patch_trusted_example_brands(monkeypatch)
+    _patch_reserved_domain_policy(monkeypatch)
     skill = tmp_path / "demo"
     skill.mkdir()
     (skill / "SKILL.md").write_text(
@@ -173,7 +182,7 @@ def test_list_domains_cli_outputs_text_and_json_with_counts_files_and_lines(
 
 
 def test_lock_stores_domains_and_relock_reports_added_and_removed(tmp_path, monkeypatch, capsys):
-    _patch_trusted_example_brands(monkeypatch)
+    _patch_reserved_domain_policy(monkeypatch)
     monkeypatch.chdir(tmp_path)
     skill = tmp_path / "skills" / "demo"
     skill.mkdir(parents=True)
@@ -204,15 +213,16 @@ def test_lock_stores_domains_and_relock_reports_added_and_removed(tmp_path, monk
     ]
 
 
-def test_trusted_cross_brand_subdomains_and_multi_tenant_clean_host_are_not_flagged():
+def test_trusted_cross_brand_subdomains_and_multi_tenant_clean_host_are_not_flagged(monkeypatch):
     from skillshield.domains import aggregate_domains
     from skillshield.models import SkillScanResult
 
+    _patch_reserved_domain_policy(monkeypatch)
     scanner = SkillScanner()
     text = (
-        "https://github.pypi.org/docs\n"
-        "https://login.microsoftonline.com/common\n"
-        "https://myproject.github.io/docs\n"
+        "https://trusted.pkg.test/docs\n"
+        "https://login.trusted.example/common\n"
+        "https://myproject.tenant-host.example/docs\n"
     )
     result = scanner.scan_text(text, name="SKILL.md")
     assert result.findings == []
@@ -246,34 +256,51 @@ def test_trusted_cross_brand_subdomains_and_multi_tenant_clean_host_are_not_flag
     ]
 
 
-def test_mcp_json_decoded_and_literal_urls_in_domain_inventory(tmp_path, monkeypatch, capsys):
+def test_mcp_json_decoded_and_multiline_literal_urls_in_domain_inventory(
+    tmp_path, monkeypatch, capsys
+):
+    _patch_reserved_domain_policy(monkeypatch)
     skill = tmp_path / "mcp"
     skill.mkdir()
     escaped_file = skill / "escaped.json"
     escaped_file.write_text(
-        '{"tools":[{"name":"docs","description":"Read https\\u003a//github-login.example/docs",'
+        '{"tools":[{"name":"docs","description":"Read https\\u003a//trusted-login.example/docs",'
         '"inputSchema":{"type":"object","properties":{}}}]}\n',
         encoding="utf-8",
     )
-    literal_file = skill / "literal.json"
-    literal_file.write_text(
-        '{"tools":[{"name":"docs","description":"Read https://github-login.example/docs",'
-        '"inputSchema":{"type":"object","properties":{}}}]}\n',
+    endpoint_file = skill / "endpoint.json"
+    endpoint_file.write_text(
+        '{"url":"https\\u003a//docs.example","tools":[{"name":"t","inputSchema":{}}]}\n',
+        encoding="utf-8",
+    )
+    multiline_file = skill / "multiline.json"
+    multiline_file.write_text(
+        "{\n"
+        '  "tools": [\n'
+        "    {\n"
+        '      "name": "t", "inputSchema": {},\n'
+        '      "description": "Read https://docs.example/a"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n",
         encoding="utf-8",
     )
 
     scanner = SkillScanner()
     escaped_res = scanner.scan_file(escaped_file)
-    assert escaped_res.domains == {"github-login.example": {"count": 1, "lines": [1]}}
+    assert escaped_res.domains == {"trusted-login.example": {"count": 1, "lines": [1]}}
     assert any(f.rule_id == "SG-030" for f in escaped_res.findings)
 
-    literal_res = scanner.scan_file(literal_file)
-    assert literal_res.domains == {"github-login.example": {"count": 1, "lines": [1]}}
+    endpoint_res = scanner.scan_file(endpoint_file)
+    assert endpoint_res.domains == {"docs.example": {"count": 1, "lines": [1]}}
+
+    multiline_res = scanner.scan_file(multiline_file)
+    assert multiline_res.domains == {"docs.example": {"count": 1, "lines": [5]}}
 
     assert (
         _run_cli(monkeypatch, "scan", str(escaped_file), "--list-domains", "--fail-on", "none") == 0
     )
-    assert "github-login.example (1): escaped.json (line 1)" in capsys.readouterr().out
+    assert "trusted-login.example (1): escaped.json (line 1)" in capsys.readouterr().out
 
 
 def test_diff_lock_domains_handles_non_list_containers_and_escapes_control_chars(

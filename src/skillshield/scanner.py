@@ -516,6 +516,42 @@ def _decode_base64_payloads(
     return decoded_payloads, "; ".join(skipped)
 
 
+_JSON_STRING_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+_INVISIBLE_URL_SEPS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+
+
+def _decode_escaped_json_urls_on_line(line: str) -> str:
+    if "\\" not in line:
+        return line
+
+    def _replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if "\\" not in raw:
+            return raw
+        try:
+            decoded = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(decoded, str):
+            return raw
+        cleaned = (
+            decoded.translate(_INVISIBLE_URL_SEPS)
+            .replace('"', " ")
+            .replace("\r", " ")
+            .replace("\n", " ")
+        )
+        return f'"{cleaned}"'
+
+    return _JSON_STRING_TOKEN_RE.sub(_replace, line)
+
+
+def _extract_listing_domains(text: str, listing: ToolListing | None):
+    if listing is None or "\\" not in text:
+        return extract_domains(text)
+    decoded_text = "\n".join(_decode_escaped_json_urls_on_line(line) for line in text.split("\n"))
+    return extract_domains(decoded_text)
+
+
 class SkillScanner:
     """
     Scan AI agent skills for security vulnerabilities.
@@ -722,7 +758,7 @@ class SkillScanner:
                 )
             )
 
-        domains = extract_domains(text)
+        domains = _extract_listing_domains(text, listing)
 
         if listing is not None:
             # JSON strings have already been decoded by the listing parser. Scan each
@@ -780,8 +816,6 @@ class SkillScanner:
                     "property names past the limit were not checked"
                 )
             surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
-            raw_lines = text.splitlines()
-            decoded_counts_by_line: dict[int, dict[str, int]] = {}
             for label, line, values in surfaces:
                 tool_hits: dict[str, tuple[Rule, list[str]]] = {}
                 tool_rated: dict[str, Severity | None] = {}
@@ -797,9 +831,6 @@ class SkillScanner:
                         readable = value.translate(
                             dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
                         )
-                        for domain, d_info in extract_domains(readable).items():
-                            line_map = decoded_counts_by_line.setdefault(line, {})
-                            line_map[domain] = line_map.get(domain, 0) + d_info["count"]
                         field_result = field_results.get(readable)
                         if field_result is None:
                             field_result = field_scanner.scan_text(
@@ -832,18 +863,6 @@ class SkillScanner:
                     finding.snippets = [s for s in finding.snippets if s not in snippets]
                     finding.snippets.extend(f"[{label}] {s}" for s in snippets)
                     finding.line_numbers = sorted(set(finding.line_numbers) | {line})
-            for line, line_map in decoded_counts_by_line.items():
-                raw_line = raw_lines[line - 1] if 1 <= line <= len(raw_lines) else ""
-                raw_line_domains = extract_domains(raw_line)
-                for domain, decoded_count in line_map.items():
-                    raw_count = raw_line_domains.get(domain, {}).get("count", 0)
-                    extra = decoded_count - raw_count
-                    if extra > 0:
-                        entry = domains.setdefault(domain, {"count": 0, "lines": []})
-                        entry["count"] += extra
-                        if line not in entry["lines"]:
-                            entry["lines"] = sorted([*entry["lines"], line])
-            domains = dict(sorted(domains.items()))
 
         # A rated finding can fall below the severity asked for, though its rule does not.
         findings = [f for f in findings if not self._below_min_severity(f.severity)]

@@ -209,10 +209,12 @@ def _multi_tenant_prefix(host: str) -> str | None:
     return None
 
 
-def matched_brand_lookalike(host: str) -> str | None:
+def matched_brand_lookalike(
+    host: str, brands: dict[str, tuple[str, ...]] | None = None
+) -> str | None:
     """Return a matching brand name when ``host`` impersonates a brand off its domains."""
-    brands = _load_brand_domains()
-    if _is_trusted_domain(host, brands):
+    brand_map = brands if brands is not None else _load_brand_domains()
+    if _is_trusted_domain(host, brand_map):
         return None
     folded = host.translate(_CONFUSABLE_CHARS)
     tenant_prefix = _multi_tenant_prefix(folded)
@@ -223,7 +225,7 @@ def matched_brand_lookalike(host: str) -> str | None:
         registrable_body = ".".join(labels[:-1]) if len(labels) > 1 else folded
     # Also check suffix labels before TLD, stripping common English prefix false positives.
     body_without_philanthropic = registrable_body.replace("philanthropic", "")
-    for brand, official_domains in brands.items():
+    for brand, official_domains in brand_map.items():
         if _matches_official_domain(host, _non_multi_tenant_domains(official_domains)):
             continue
         haystack = body_without_philanthropic if brand == "anthropic" else registrable_body
@@ -243,9 +245,13 @@ def suspicious_idn_urls(text: str) -> list[str]:
 
 def brand_lookalike_urls(text: str) -> list[str]:
     """Return unique URLs whose host contains a well-known brand outside its own domains."""
+    pairs = find_url_hosts(text)
+    if not pairs:
+        return []
+    brands = _load_brand_domains()
     seen: dict[str, None] = {}
-    for raw, host in find_url_hosts(text):
-        if matched_brand_lookalike(host) is not None:
+    for raw, host in pairs:
+        if matched_brand_lookalike(host, brands) is not None:
             seen.setdefault(raw, None)
     return list(seen)
 
