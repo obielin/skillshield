@@ -208,6 +208,20 @@ def _dir_is_skipped(directory: Path) -> bool:
     return True
 
 
+def _skipped_folder(path: Path, base: Path) -> Path | None:
+    """The outermost tooling folder between base and path, or None.
+
+    Only the folders below base count, so a folder the user names to scan is
+    read even when its own name is in SKIP_DIRS.
+    """
+    current = base
+    for part in path.relative_to(base).parts[:-1]:
+        current = current / part
+        if _dir_is_skipped(current):
+            return current
+    return None
+
+
 def compiled_source_path(path: Path) -> Path:
     """The source file a .pyc or .pyo was compiled from.
 
@@ -916,10 +930,15 @@ class SkillScanner:
             if not recursive:
                 break
         all_files.sort()
+        # Tooling folders (.git, node_modules, a real venv...) are skipped, as in
+        # the GitHub Action, and each is listed once under unscanned rather than
+        # every file in it. Compiled Python inside them is still collected below.
+        skipped_folders = {f: _skipped_folder(f, base) for f in all_files}
         paths = [
             p
             for p in all_files
-            if p.suffix.lower() in exts or _is_agent_rule_file(p) or _is_tool_listing_file(p)
+            if skipped_folders[p] is None
+            and (p.suffix.lower() in exts or _is_agent_rule_file(p) or _is_tool_listing_file(p))
         ]
         selected_paths = set(paths)
         # A compiled file selected above already reaches
@@ -935,8 +954,17 @@ class SkillScanner:
 
         selected = set(paths) | set(compiled)
         unscanned = [
-            path.relative_to(base).as_posix() for path in all_files if path not in selected
+            path.relative_to(base).as_posix()
+            for path in all_files
+            if path not in selected and skipped_folders[path] is None
         ]
+        unscanned += sorted(
+            {
+                folder.relative_to(base).as_posix() + "/"
+                for path, folder in skipped_folders.items()
+                if folder is not None and path not in selected
+            }
+        )
         self._log(
             f"  Found {len(paths)} skill files and {len(compiled)} compiled files in {directory}"
         )
