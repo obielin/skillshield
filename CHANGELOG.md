@@ -54,6 +54,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Fixed
 
 - SG-015 no longer slows to a halt on a skill whose double-quoted `name` holds a long unclosed run of backslashes and carriage returns. Each pair could be read two ways, so the time doubled with every pair: 24 pairs took over two seconds and 30 took minutes. A backslash before a line break is now only a line continuation, and 200,000 pairs scan in a tenth of a second.
+- SG-022 now finds an unpinned package runner inside quoted text that something executes, such as `bash -c "npx -y example-server"` and `sh -c "uvx example-tool"`. Quoted text that is only printed, such as `echo "npx -y example-server"`, is still not flagged (#318, by @bugs0000).
 - SG-006 now finds a download piped into a shell inside quotes that something runs: `bash -c "curl ... | bash"`, `sh -c '...'`, `eval '...'`, `os.popen("...")`, `os.system("...")`, `subprocess.run("...")`, `execSync('...')`, a command value in JSON, YAML or TOML such as a hook's `"command"` or a `postinstall` script, the string after `-c` in a list of arguments, and prose such as `Run "curl ... | bash" first.` Before, all of these were rated SAFE, which hid most malicious hooks, since JSON always quotes commands. Quoted text that is only printed or named, as in `echo "curl ... | bash"`, is still not flagged.
 - SARIF percent-encodes spaces and reserved characters in relative file paths, so findings point to the original files (by @Manoj7ar).
 

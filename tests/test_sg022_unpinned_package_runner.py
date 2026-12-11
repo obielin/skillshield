@@ -102,6 +102,19 @@ def test_unpinned_runners_are_flagged(tmp_path, line):
 @pytest.mark.parametrize(
     "line",
     [
+        'bash -c "npx -y example-server"',
+        'sh -c "uvx example-tool"',
+    ],
+)
+def test_unpinned_runners_inside_quoted_scripts_are_flagged(tmp_path, line):
+    findings = _scan(tmp_path, _in_code_block(line))
+    assert _severities(findings) == [Severity.MEDIUM], line
+    assert findings[0].line_numbers == [6]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         "npx -y @example/server@1.4.2",
         "uvx --from 'example-tool==2.0.1' example-tool",
         "npx eslint .",
@@ -120,6 +133,7 @@ def test_unpinned_runners_are_flagged(tmp_path, line):
         "uv run script.py",
         "pnpm exec eslint .",
         "echo 'npx -y example-server'",
+        'echo "npx -y example-server"',
     ],
 )
 def test_pinned_local_and_other_commands_are_not_flagged(tmp_path, line):
@@ -172,6 +186,7 @@ def _severities(findings):
         "uvx --from " + "a" * 200_000 + "@" * 1000,
         '{"args": [' + '"-y", ' * 50_000 + '"x"], "command": "npx"}',
         "\n".join(["npx -y example-server"] * 20_000),
+        'bash -c "npx -y example-server" ' * 20_000,
     ],
 )
 def test_matching_stays_linear_on_long_input(text):

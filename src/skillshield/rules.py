@@ -3008,7 +3008,7 @@ def _quoted_strings(line: str) -> list[tuple[int, int, str, str]]:
     return found
 
 
-def _scripts_in_quotes(line: str) -> list[str]:
+def _scripts_in_quotes(line: str, trigger: re.Pattern[str] = _FETCHER) -> list[str]:
     """Quoted text in a line that something will run as a command: `bash -c "..."`,
     `os.system("...")`, `"command": "..."` or `Run "..." first.`
 
@@ -3017,7 +3017,7 @@ def _scripts_in_quotes(line: str) -> list[str]:
     """
     scripts: list[str] = []
     for start, _, mark, body in _quoted_strings(line):
-        if not _FETCHER.search(body):
+        if not trigger.search(body):
             continue
         if not _prefix_runs_quoted_text(line[max(0, start - _RUN_PREFIX_REACH) : start]):
             continue
@@ -3027,7 +3027,9 @@ def _scripts_in_quotes(line: str) -> list[str]:
     return scripts
 
 
-def _lines_with_quoted_scripts(text: str, depth: int = 3) -> list[tuple[str, str]]:
+def _lines_with_quoted_scripts(
+    text: str, depth: int = 3, trigger: re.Pattern[str] = _FETCHER
+) -> list[tuple[str, str]]:
     """Each line of text, then each quoted script in it, paired with the line it came from.
 
     A quoted script can hold another (`"command": "bash -c 'curl ... | bash'"`), so they are
@@ -3039,9 +3041,9 @@ def _lines_with_quoted_scripts(text: str, depth: int = 3) -> list[tuple[str, str
         pending = [(line, depth)]
         while pending:
             outer, left = pending.pop()
-            if left == 0 or not _FETCHER.search(outer):
+            if left == 0 or not trigger.search(outer):
                 continue
-            for script in _scripts_in_quotes(outer):
+            for script in _scripts_in_quotes(outer, trigger):
                 for inner in script.splitlines():
                     found.append((inner, line))
                     pending.append((inner, left - 1))
@@ -4220,16 +4222,23 @@ def _shell_runner_matches(text: str) -> list[str]:
         line = _LINE_CONTINUATION.sub(" ", written_lines)
         if not _RUNNER_WORD.search(line):
             continue
-        candidates = [line[_COMMAND_PREFIX.match(line).end() :]]
-        candidates += [span.strip() for span in _INLINE_CODE.findall(line)]
-        for candidate in candidates:
+        candidates = [(line[_COMMAND_PREFIX.match(line).end() :], False)]
+        candidates += [(span.strip(), False) for span in _INLINE_CODE.findall(line)]
+        candidates += [
+            (script.strip(), True)
+            for script, _ in _lines_with_quoted_scripts(line, trigger=_RUNNER_WORD)[1:]
+        ]
+        for candidate, quoted in candidates:
             for command in _split_commands(candidate):
                 for written, _ in command:
                     words, _ = _read_stage(written)
                     if _unpinned_runner_packages(words):
-                        snippet = (
-                            written.strip() if line == written_lines else written_lines.strip()
-                        )
+                        if quoted:
+                            snippet = _as_found_in(written.strip(), written_lines)
+                        else:
+                            snippet = (
+                                written.strip() if line == written_lines else written_lines.strip()
+                            )
                         matches.append(snippet if len(snippet) <= 80 else snippet[:80] + "...")
     return matches
 
@@ -4320,7 +4329,15 @@ def _check_unpinned_runners(text: str) -> list[str]:
     """One snippet for each command or MCP server that runs an unpinned package."""
     if not _RUNNER_WORD.search(text):
         return []
-    found = _shell_runner_matches(text) + _json_runner_matches(text)
+    shell_found = _shell_runner_matches(text)
+    json_found = _json_runner_matches(text)
+    found = [
+        snippet
+        for snippet in shell_found
+        if not any(
+            snippet in json_snippet or json_snippet in snippet for json_snippet in json_found
+        )
+    ] + json_found
     return list(dict.fromkeys(found))
 
 
