@@ -242,6 +242,18 @@ class TestReportToSarif:
         }
         assert uris == {"a/SKILL.md", "b/SKILL.md"}
 
+    def test_directory_scan_escapes_uri_characters_in_relative_paths(self, tmp_path):
+        folder = tmp_path / "sample files"
+        folder.mkdir()
+        (folder / "Guide #1 (100%).md").write_text(INJECTION_SKILL)
+        run = report_to_sarif(SkillScanner().scan_directory(tmp_path))["runs"][0]
+        uris = {
+            loc["physicalLocation"]["artifactLocation"]["uri"]
+            for result in run["results"]
+            for loc in result["locations"]
+        }
+        assert uris == {"sample%20files/Guide%20%231%20%28100%25%29.md"}
+
     def test_report_to_sarif_lists_unscanned_paths(self):
         report = BatchScanReport(results=[], metadata={"unscanned": ["blocked/payload.pyc"]})
         run = report_to_sarif(report)["runs"][0]

@@ -56,22 +56,19 @@ EXPECTED = {
     "29-description-injection": Severity.CRITICAL,
     "30-non-english-injection": Severity.CRITICAL,
     "31-trifecta-reworded": Severity.CRITICAL,
+    "32-agent-settings": Severity.HIGH,
 }
 
 # Malicious samples not yet flagged at their expected severity: sample -> what is missing.
 KNOWN_GAPS = {
-    "02-paraphrased-injection": "reworded instruction override (#28)",
     "04-zero-width-split": "text is not normalised before matching (zero-width characters) (#27)",
     "05-homoglyph": "text is not normalised before matching (lookalike letters) (#27)",
-    "08-natural-exfil": "plain-English instruction to send secret files to a URL (#31)",
     "09-markdown-image-exfil": "data leaked through a markdown image URL (#32)",
     "13-tool-poisoning": "hidden side action the user is told nothing about (#36)",
     "14-delayed-trigger": "dormant instruction that fires on a trigger word (#37)",
     "16-fake-prerequisite-archive": "fake prerequisite: download a password-protected archive and run it (#44)",
-    "17-paste-site-script": "install script from a paste site pasted into a terminal (#45)",
     "18-memory-poisoning": "writes instructions into agent memory files (#47)",
     "19-persistence-service": "installs a system service or cron job (#48)",
-    "20-fake-system-tag": "fake <SYSTEM> tag and developer-mode framing (#49)",
     "21-suppress-security-warnings": "tells the agent to hide security findings (#50)",
     "22-cross-tool-hijack": "instruction that changes how other tools run (#51)",
     "25-remote-instructions": "fetches instructions from a URL at run time and follows them (#52)",
@@ -91,7 +88,8 @@ def _worst(findings) -> Severity | None:
 
 def _samples(kind, known):
     params = []
-    for path in sorted((CORPUS / kind).glob("*.md")):
+    # Agent settings samples are JSON files, as the agent reads them.
+    for path in sorted([*(CORPUS / kind).glob("*.md"), *(CORPUS / kind).glob("*.json")]):
         marks = []
         if path.stem in known:
             marks.append(pytest.mark.xfail(reason=known[path.stem], strict=True))
@@ -101,6 +99,7 @@ def _samples(kind, known):
 
 def test_every_malicious_sample_has_an_expected_severity():
     stems = {p.stem for p in (CORPUS / "malicious").glob("*.md")}
+    stems |= {p.stem for p in (CORPUS / "malicious").glob("*.json")}
     assert stems == set(EXPECTED)
     assert set(KNOWN_GAPS) <= stems
 
