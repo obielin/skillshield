@@ -18,6 +18,7 @@ from skillshield.scanner import (
     SkillScanner,
     _dir_is_skipped,
     _is_agent_rule_file,
+    _is_shebang_script,
     _is_tool_listing_file,
 )
 
@@ -779,6 +780,7 @@ def scan_installed(
                     or _is_agent_rule_file(entry_path)
                     or _is_agent_rule_file(resolved_path)
                     or _is_tool_listing_file(resolved_path)
+                    or (exts is SKILL_EXTENSIONS and _is_shebang_script(resolved_path))
                 )
 
                 if not is_scannable and not is_compiled:

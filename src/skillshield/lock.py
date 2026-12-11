@@ -37,19 +37,46 @@ def _has_skill_file(directory: Path) -> bool:
     return SKILL_FILE in os.listdir(directory)
 
 
-def find_skills(target: Path) -> list[Path]:
-    """Directories under target that hold a SKILL.md.
+# An Agent Plugins manifest names its schema, and so the version it targets.
+_PLUGIN_FILE = "plugin.json"
+_PLUGIN_SCHEMA_PREFIX = "https://agent-plugins.org/schemas/"
 
-    A SKILL.md inside a skill is part of that skill, not a skill of its own. A
-    symbolic link to a skill directory counts as that skill; other linked
-    directories are not followed.
+
+def _is_plugin(directory: Path) -> bool:
+    """Whether a directory is an Agent Plugins plugin: a plugin.json whose $schema is the spec's.
+
+    A plugin carries skills, an mcp.json and client folders such as com.example.client/,
+    so it is locked as one unit, and a change to any of them is reported.
     """
-    if _has_skill_file(target):
+    try:
+        if _PLUGIN_FILE not in os.listdir(directory):
+            return False
+        data = json.loads((directory / _PLUGIN_FILE).read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return False
+    schema = data.get("$schema") if isinstance(data, dict) else None
+    return isinstance(schema, str) and schema.startswith(_PLUGIN_SCHEMA_PREFIX)
+
+
+def _is_unit(directory: Path) -> bool:
+    return _has_skill_file(directory) or _is_plugin(directory)
+
+
+def find_skills(target: Path) -> list[Path]:
+    """Directories under target that hold a SKILL.md, or that are Agent Plugins plugins.
+
+    A SKILL.md inside a skill is part of that skill, not a skill of its own, and the skills
+    inside a plugin are part of the plugin. A symbolic link to a skill or plugin directory
+    counts as that unit; other linked directories are not followed.
+    """
+    if _is_unit(target):
         return [target]
     skills = []
     for root, dirs, files in os.walk(target, onerror=_raise):
         current = Path(root)
-        if current != target and SKILL_FILE in files:
+        if current != target and (
+            SKILL_FILE in files or (_PLUGIN_FILE in files and _is_plugin(current))
+        ):
             skills.append(current)
             dirs.clear()
             continue
@@ -57,7 +84,7 @@ def find_skills(target: Path) -> list[Path]:
         for d in dirs:
             path = current / d
             if path.is_symlink():
-                if _has_skill_file(path):
+                if _is_unit(path):
                     skills.append(path)
             elif not _dir_is_skipped(path):
                 kept.append(d)

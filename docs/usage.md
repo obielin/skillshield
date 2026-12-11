@@ -39,6 +39,8 @@ Set `NO_COLOR` to any non-empty value, or pass `--no-color` to `scan` or `check`
 
 With `--folder`, `skillshield lock` records the folder you name as one unit, whether or not it holds a `SKILL.md`. Use it for an agent folder that holds only instruction files, such as `CLAUDE.md`, `AGENTS.md` or `CONTEXT.md`. The lock marks the entry `"folder": true`, and `verify` then hashes the whole folder again, so a `SKILL.md` added inside it is reported as an added file, not a new skill. Without the option, a folder with no `SKILL.md` exits 2 and suggests `--folder`, and lock files for skills are unchanged. Each run of `lock` writes the whole lock file, so give a folder its own file with `--output` if you also lock skills.
 
+An [Agent Plugins](https://agent-plugins.org/) plugin, a folder with a `plugin.json` whose `$schema` is the specification's, is locked as one unit: its skills, `mcp.json` and client folders such as `com.example.client/hooks/` share one entry, so `verify` reports a change to any of them, a hook script included. A `plugin.json` with another schema is not a plugin, and its skills are locked one by one as before.
+
 `skillshield verify` hashes the skills again and compares them with `skillshield.lock` (or the path given with `--lock`). For each skill it names the files added, removed or changed (a changed symbolic link points somewhere else) and a change in risk level, then the skills that are new since locking and the locked skills that are missing. Only locked skills under the given path are compared, so verifying one skill does not report the rest as missing. `--format json` prints the same report as JSON with sorted keys:
 
 ```json
