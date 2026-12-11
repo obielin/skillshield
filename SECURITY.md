@@ -37,6 +37,26 @@ Also out of scope:
 
 Security fixes are made for the latest release. Please upgrade before reporting.
 
+## Checking a release
+
+Every release is built and published by the [publish workflow](.github/workflows/publish.yml), never from a maintainer's computer. Each file carries a signed record of the workflow and commit that built it, from 1.5.0 onwards. To check a file you downloaded, from PyPI or the release page, with the [GitHub CLI](https://cli.github.com):
+
+```bash
+pip download skillshield==1.5.0 --no-deps -d check
+gh attestation verify check/skillshield-1.5.0-py3-none-any.whl --repo obielin/skillshield
+```
+
+A file that was not built by this repository's workflow fails the check. PyPI shows the same record on each file's page, under "Provenance".
+
 ## Disclosure
 
-We follow coordinated disclosure. Once a fix is released, the reporter is credited in [CHANGELOG.md](CHANGELOG.md) and the GitHub advisory, unless they prefer to stay anonymous.
+We follow coordinated disclosure. Once a fix is released, the reporter is credited in [CHANGELOG.md](CHANGELOG.md), the GitHub advisory and the [thank-you list](#thank-you) below, unless they prefer to stay anonymous.
+
+## Thank you
+
+People who report a vulnerability privately make SkillShield safer for everyone who runs it. Each report that leads to a fix is credited here, with a link to its advisory, unless the reporter asks to stay anonymous.
+
+No vulnerabilities have been reported so far. The first name on this list could be yours.
+
+| Reporter | Advisory | Fixed in |
+|---|---|---|

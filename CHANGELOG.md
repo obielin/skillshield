@@ -7,6 +7,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - A Docker image, `ghcr.io/obielin/skillshield`, published with each release for Intel and Arm. It runs as a user without root rights, needs no network access, and has a signed build record. Pull requests that change it build the image and check it flags a bad skill.
+
+
+- AGENTS.md sums up the repository's rules for AI coding agents and the people directing them: the checks to run, safe test samples, the performance budget, the changelog line, and what a new rule or a closed detection gap has to update.
+
+
+- SECURITY.md has a thank-you list crediting each person whose private report leads to a fix, with a link to its advisory.
 - ADOPTERS.md, where teams and projects that use SkillShield can add themselves by pull request, with how they run it and what they scan.
 - A pre-commit hook. Add `id: skillshield` from this repository to `.pre-commit-config.yaml` and the skill files in each commit are scanned, with a HIGH or CRITICAL file stopping the commit. `skillshield scan` now takes several files and folders, reported together, which is how the hook passes them.
 - A "SkillShield caught something" issue form, for telling the project about a harmful skill, rule file or MCP server that was stopped, without naming anything not yet public.
@@ -34,6 +40,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- Releases are signed: the publish workflow records where each file was built, so `gh attestation verify` can check a file from PyPI or the release page, and attaches the files to the GitHub release. SECURITY.md explains how to check one.
 - CONTRIBUTING.md says how SkillShield is used and how often work is merged and released, and SECURITY.md promises a reply to a vulnerability report within 72 hours, down from 7 days.
 - CONTRIBUTING.md asks contributors to leave "Allow edits by maintainers" on, so a maintainer can fix conflicts on their branch, and the pull request template has a checkbox for it. A reviewed pull request with no reply for 2 weeks, down from 30 days, may now be taken over or finished by a maintainer, with the author's commits and credit kept, and pull requests are marked stale after 2 weeks.
 - Every rule is timed against four hostile inputs (100,000 blank lines, 1 MB of spaces, 1 MB of one repeated word and a 500 KB line with no spaces), on text and, for MCP listing rules, on a parsed listing. Each must finish in under a second, so a slow pattern fails CI (#69, by @s1reyash).
