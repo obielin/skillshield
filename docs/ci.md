@@ -3,6 +3,9 @@
 The GitHub Action, GitHub code scanning, the Docker image, and other CI systems.
 
 
+The GitHub Action, GitHub code scanning, a pre-commit hook, and other CI systems.
+
+
 ## GitHub Action
 
 Add this to a workflow to scan your skills on every push and pull request:
@@ -79,6 +82,31 @@ docker run --rm -v "$PWD:/scan" ghcr.io/obielin/skillshield scan skills --format
 ```
 
 Every scan option works the same way. Commands that write a file into the folder, such as `lock` and `accept`, need your own user: add `--user "$(id -u):$(id -g)"` after `--rm`. Use a version tag such as `ghcr.io/obielin/skillshield:1.5.0` for repeatable builds; `latest` follows the newest release. The image runs as a user without root rights, needs no network access, and carries a signed record of the release it was built from, which `gh attestation verify oci://ghcr.io/obielin/skillshield:1.5.0 --repo obielin/skillshield` checks.
+
+
+## Pre-commit
+
+[pre-commit](https://pre-commit.com) runs SkillShield on the skill files in each commit, before the commit is made. Add this to `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/obielin/skillshield
+    rev: v1.5.0
+    hooks:
+      - id: skillshield
+```
+
+Then run `pre-commit install` once. A commit with a HIGH or CRITICAL file stops, and the report says why.
+
+The hook checks `SKILL.md` files anywhere, agent rule files (`.cursorrules`, `.windsurfrules`, `.roorules`, `.rules`), and every text file under a `skills`, `.claude`, `.cursor`, `.clinerules`, `.roo`, `.agents`, `.codex` or `.gemini` folder. To check other files, or to change when it fails, set `files` or `args`:
+
+```yaml
+      - id: skillshield
+        files: ^agents/
+        args: [--fail-on, medium, --ignore-file, .skillshield-ignore]
+```
+
+`skillshield scan` takes any number of files and folders, so the hook reports on all of them at once. `--ignore-file` applies here as it does to a scan you run yourself (see [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding)).
 
 ## Other CI systems
 

@@ -1,0 +1,70 @@
+name: SkillShield caught something
+description: Tell us about a harmful skill, rule file or MCP server SkillShield stopped
+title: "Caught: "
+labels: ["caught-it"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing this. Real catches show people what SkillShield is for, and they tell us which rules matter most.
+
+        **Please don't name a skill, server or author that has not been reported publicly.** If it's still live and the attack isn't public yet, report it privately through the [Security tab](https://github.com/obielin/skillshield/security/advisories/new), so it can be taken down first.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of attack was it?
+      options:
+        - Prompt injection or instruction override
+        - Stealing secrets, keys or files
+        - Downloading and running code
+        - Hidden text (invisible characters, HTML comments, encoded payloads)
+        - Changing the machine (shell startup files, SSH keys, git or environment settings)
+        - A tool steering the agent or asking for private data
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: rules
+    attributes:
+      label: Which rules flagged it?
+      placeholder: SG-001, SG-002
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it come from?
+      options:
+        - A skill marketplace or registry
+        - A GitHub repository
+        - An MCP server
+        - Shared by someone (chat, email, a forum)
+        - A test or a red-team exercise
+        - Somewhere else
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How were you running SkillShield?
+      options:
+        - The command line
+        - The GitHub Action
+        - The pre-commit hook
+        - The Python library
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: story
+    attributes:
+      label: What happened?
+      description: A few sentences are plenty. What would it have done, and how did you find out? A public link is welcome if the skill has already been reported.
+    validations:
+      required: true
+  - type: checkboxes
+    id: share
+    attributes:
+      label: Sharing
+      options:
+        - label: I haven't named anything that hasn't been reported publicly
+          required: true
+        - label: SkillShield may quote this story, without my name, in the README or in posts about the project

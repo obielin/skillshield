@@ -392,6 +392,10 @@ def cmd_scan(args) -> int:
 
         return _emit_installed(scan_installed(scanner=scanner), args)
 
+    more = getattr(args, "more_targets", None) or []
+    if more:
+        return _scan_many([target, *more], scanner, args)
+
     # A GitHub URL is downloaded into a temporary folder and scanned while it exists.
     from skillshield.download import DownloadError, fetch_github, is_github_url
 
@@ -459,6 +463,51 @@ def cmd_scan(args) -> int:
 
     # Output single result
     return _emit_single(results, args)
+
+
+def _scan_many(targets: list[str], scanner, args) -> int:
+    """Scan several local files and folders as one report, as a pre-commit hook passes them."""
+    from skillshield.download import is_github_url
+    from skillshield.models import BatchScanReport
+
+    remote = [t for t in targets if t == "-" or is_github_url(t)]
+    if remote:
+        print(
+            "Error: with more than one target, each must be a local file or folder",
+            file=sys.stderr,
+        )
+        return 2
+    missing = [t for t in targets if not Path(t).exists()]
+    if missing:
+        print(f"Error: {', '.join(missing)} not found")
+        return 2
+    ignore = _load_ignore(args)
+    if isinstance(ignore, int):
+        return ignore
+    results, unscanned = [], []
+    for target in targets:
+        path = Path(target)
+        if path.is_dir():
+            report = scanner.scan_directory(path)
+            for result in report.results:
+                full = path / result.skill_name
+                if ignore is not None:
+                    ignore.apply(result, full)
+                result.skill_name = str(full)
+                results.append(result)
+            unscanned += [str(path / u) for u in report.metadata.get("unscanned") or []]
+        else:
+            result = scanner.scan_file(path)
+            if ignore is not None:
+                ignore.apply(result, path)
+            result.skill_name = target
+            results.append(result)
+    if ignore is not None:
+        args.ignore_name = ignore.path.name
+    code = _emit_batch(BatchScanReport(results=results, metadata={"unscanned": unscanned}), args)
+    if ignore is not None:
+        _warn_stale(ignore)
+    return code
 
 
 def cmd_accept(args) -> int:
@@ -624,6 +673,13 @@ Examples:
     # scan
     p_scan = sub.add_parser("scan", help="Scan a skill file, directory, GitHub URL, or stdin")
     p_scan.add_argument("target", nargs="?", help="File, directory, GitHub URL, or - for stdin")
+    p_scan.add_argument(
+        "more_targets",
+        nargs="*",
+        metavar="MORE",
+        help="More local files or directories, scanned as one report (as a pre-commit hook "
+        "passes them)",
+    )
     p_scan.add_argument(
         "--installed",
         action="store_true",
