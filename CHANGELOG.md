@@ -6,6 +6,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- AGENTS.md sums up the repository's rules for AI coding agents and the people directing them: the checks to run, safe test samples, the performance budget, the changelog line, and what a new rule or a closed detection gap has to update.
+
+
 - SECURITY.md has a thank-you list crediting each person whose private report leads to a fix, with a link to its advisory.
 - ADOPTERS.md, where teams and projects that use SkillShield can add themselves by pull request, with how they run it and what they scan.
 - A pre-commit hook. Add `id: skillshield` from this repository to `.pre-commit-config.yaml` and the skill files in each commit are scanned, with a HIGH or CRITICAL file stopping the commit. `skillshield scan` now takes several files and folders, reported together, which is how the hook passes them.
