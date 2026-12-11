@@ -59,4 +59,4 @@ def test_sarif_reports_the_new_tool_name():
     result = skillshield.SkillScanner().scan_text("hello", name="x")
     driver = results_to_sarif([result])["runs"][0]["tool"]["driver"]
     assert driver["name"] == "skillshield"
-    assert driver["informationUri"] == "https://github.com/skillshield-dev/skillshield"
+    assert driver["informationUri"] == "https://github.com/skillshield-hq/skillshield"

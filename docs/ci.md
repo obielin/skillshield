@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: skillshield-dev/skillshield@v1
+      - uses: skillshield-hq/skillshield@v1
         with:
           path: skills
 ```
@@ -59,7 +59,7 @@ jobs:
       security-events: write   # needed to upload SARIF
     steps:
       - uses: actions/checkout@v7
-      - uses: skillshield-dev/skillshield@v1
+      - uses: skillshield-hq/skillshield@v1
         id: skillshield
         with:
           path: skills
@@ -77,11 +77,11 @@ The `if:` line uploads the report even when the scan step fails because of findi
 Each release is also published as a container image, for Intel and Arm, so SkillShield runs where Python isn't installed. Mount the folder to scan at `/scan`:
 
 ```bash
-docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-dev/skillshield scan .
-docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-dev/skillshield scan skills --format sarif > skillshield.sarif
+docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-hq/skillshield scan .
+docker run --rm -v "$PWD:/scan" ghcr.io/skillshield-hq/skillshield scan skills --format sarif > skillshield.sarif
 ```
 
-Every scan option works the same way. Commands that write a file into the folder, such as `lock` and `accept`, need your own user: add `--user "$(id -u):$(id -g)"` after `--rm`. Use a version tag such as `ghcr.io/skillshield-dev/skillshield:1.5.0` for repeatable builds; `latest` follows the newest release. The image runs as a user without root rights, needs no network access, and carries a signed record of the release it was built from, which `gh attestation verify oci://ghcr.io/skillshield-dev/skillshield:1.5.0 --repo skillshield-dev/skillshield` checks.
+Every scan option works the same way. Commands that write a file into the folder, such as `lock` and `accept`, need your own user: add `--user "$(id -u):$(id -g)"` after `--rm`. Use a version tag such as `ghcr.io/skillshield-hq/skillshield:1.5.0` for repeatable builds; `latest` follows the newest release. The image runs as a user without root rights, needs no network access, and carries a signed record of the release it was built from, which `gh attestation verify oci://ghcr.io/skillshield-hq/skillshield:1.5.0 --repo skillshield-hq/skillshield` checks.
 
 
 ## Pre-commit
@@ -90,7 +90,7 @@ Every scan option works the same way. Commands that write a file into the folder
 
 ```yaml
 repos:
-  - repo: https://github.com/skillshield-dev/skillshield
+  - repo: https://github.com/skillshield-hq/skillshield
     rev: v1.5.0
     hooks:
       - id: skillshield

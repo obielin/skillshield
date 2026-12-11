@@ -54,7 +54,7 @@ If an issue already exists, link it in your PR with `Fixes #123`.
 
 Closing a detection gap is a good first pull request: the test is already written, so you know when you are done.
 
-1. Open the [detection-gap issues](https://github.com/skillshield-dev/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
+1. Open the [detection-gap issues](https://github.com/skillshield-hq/skillshield/issues?q=is%3Aissue+is%3Aopen+label%3Adetection-gap) and pick one.
 2. Comment `/assign` on it.
 3. Find the sample or samples the issue names in `tests/fixtures/redteam/malicious/`. A few issues are about a whole skill folder: their samples are in `tests/fixtures/redteam/skill-folder/`, listed in `FOLDER_GAPS`.
 4. Run `pytest tests/test_redteam.py -k <sample name>` and see it reported as `xfailed`: SkillShield misses it today.

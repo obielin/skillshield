@@ -8,7 +8,7 @@ body:
       value: |
         Thank you for sharing this. Real catches show people what SkillShield is for, and they tell us which rules matter most.
 
-        **Please don't name a skill, server or author that has not been reported publicly.** If it's still live and the attack isn't public yet, report it privately through the [Security tab](https://github.com/skillshield-dev/skillshield/security/advisories/new), so it can be taken down first.
+        **Please don't name a skill, server or author that has not been reported publicly.** If it's still live and the attack isn't public yet, report it privately through the [Security tab](https://github.com/skillshield-hq/skillshield/security/advisories/new), so it can be taken down first.
   - type: dropdown
     id: kind
     attributes:
