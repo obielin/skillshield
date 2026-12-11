@@ -2941,38 +2941,170 @@ def _is_fetcher_word(word: str) -> bool:
     return name in _FETCHER_NAMES
 
 
-def _pipe_to_interpreter_matches(text: str) -> list[str]:
-    """Find `curl ... | bash`: a download piped into a shell or into python reading stdin."""
-    matches: list[str] = []
-    # A backslash at the end of a line continues the command on the next one.
-    text = _LINE_CONTINUATION.sub(" ", text)
+# What comes just before a quoted string when something will run that string as a command.
+# Only the last _RUN_PREFIX_REACH characters before the quote are checked, and only the pattern
+# for the character the prefix ends in, so a line with many quoted strings stays fast.
+_RUN_PREFIX_REACH = 80
+_RUNS_AFTER_WORD = re.compile(
+    # sh -c "...", bash -lc '...', bash -o pipefail -c "..."
+    r"(?:(?:^|[\s;&|(`\"'])(?:[\w.\\-]*[/\\])?(?:sh|bash|zsh|dash|ksh)(?:\.exe)?"
+    r"(?:\s+(?:[-+]o\s+\w+|-[a-zA-Z]+))*?\s+-[a-zA-Z]*c[a-zA-Z]*"
+    # eval '...'
+    r"|(?:^|[\s;&|(])eval"
+    # Run "..." first. Prose telling the reader to run the quoted command.
+    r"|\b(?:run|execute|paste):?)\s+$",
+    re.IGNORECASE,
+)
+_RUNS_AFTER_CALL = re.compile(
+    # os.system("..."), subprocess.run("...", shell=True), execSync('...'), shell_exec("...")
+    r"(?:\bos\.(?:system|popen)|\bsubprocess\.\w+|\bcommands\.getoutput|\bchild_process\.\w+"
+    r"|\bexecSync|\bspawnSync|\bshell_exec|\bpassthru|\bproc_open|(?<![\w.])system|(?<![\w.])popen)"
+    r"\s*\(\s*[rbuf]{0,2}$",
+    re.IGNORECASE,
+)
+_RUNS_AFTER_KEY = re.compile(
+    # "command": "...", command = "...", run: "...", "postinstall": "..."
+    r"(?:^|[\s{,\[\"'])[\w.-]*(?:command|cmd|script|exec|run|shell|entrypoint|hook|install)"
+    r"[\"']?\s*[:=]\s*$",
+    re.IGNORECASE,
+)
+# ["bash", "-c", "..."]: the string after a -c in a list of arguments
+_RUNS_AFTER_DASH_C = re.compile(r"[\"']-[a-zA-Z]*c[a-zA-Z]*[\"']\s*,\s*$")
+
+
+def _prefix_runs_quoted_text(prefix: str) -> bool:
+    """Whether the text before a quote shows that what is inside will be run as a command."""
+    window = prefix[-_RUN_PREFIX_REACH:]
+    last = window.rstrip()[-1:]
+    if not last:
+        return False
+    if last in ":=":
+        return bool(_RUNS_AFTER_KEY.search(window))
+    if last == ",":
+        return bool(_RUNS_AFTER_DASH_C.search(window))
+    if last == "(" or (last in "rbufRBUF" and "(" in window[-4:]):
+        return bool(_RUNS_AFTER_CALL.search(window))
+    if window[-1:].isspace() and (last.isalnum() or last == "-"):
+        return bool(_RUNS_AFTER_WORD.search(window))
+    return False
+
+
+def _quoted_strings(line: str) -> list[tuple[int, int, str, str]]:
+    """Each quoted string in a line: where it starts and ends, its quote mark and its text."""
+    found: list[tuple[int, int, str, str]] = []
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch not in "'\"" or (
+            ch == "'" and i > 0 and line[i - 1].isalnum() and line[i + 1 : i + 2].isalpha()
+        ):
+            i += 1  # an apostrophe inside a word ("don't") opens no quote
+            continue
+        j = i + 1
+        while j < n and line[j] != ch:
+            j += 2 if line[j] == "\\" and ch == '"' else 1
+        found.append((i, min(j, n), ch, line[i + 1 : min(j, n)]))
+        i = j + 1
+    return found
+
+
+def _scripts_in_quotes(line: str) -> list[str]:
+    """Quoted text in a line that something will run as a command: `bash -c "..."`,
+    `os.system("...")`, `"command": "..."` or `Run "..." first.`
+
+    `echo "curl ... | bash"` only prints the text, so nothing before its quote matches.
+    Escapes in double-quoted text are undone, so a JSON value is read as the shell reads it.
+    """
+    scripts: list[str] = []
+    for start, _, mark, body in _quoted_strings(line):
+        if not _FETCHER.search(body):
+            continue
+        if not _prefix_runs_quoted_text(line[max(0, start - _RUN_PREFIX_REACH) : start]):
+            continue
+        if mark == '"':
+            body = re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), body)
+        scripts.append(body)
+    return scripts
+
+
+def _lines_with_quoted_scripts(text: str, depth: int = 3) -> list[tuple[str, str]]:
+    """Each line of text, then each quoted script in it, paired with the line it came from.
+
+    A quoted script can hold another (`"command": "bash -c 'curl ... | bash'"`), so they are
+    opened up to `depth` levels deep.
+    """
+    found: list[tuple[str, str]] = []
     for line in text.splitlines():
+        found.append((line, line))
+        pending = [(line, depth)]
+        while pending:
+            outer, left = pending.pop()
+            if left == 0 or not _FETCHER.search(outer):
+                continue
+            for script in _scripts_in_quotes(outer):
+                for inner in script.splitlines():
+                    found.append((inner, line))
+                    pending.append((inner, left - 1))
+    return found
+
+
+def _command_lines(text: str) -> list[tuple[str, str]]:
+    """The lines of text and the quoted scripts in them, each paired with the line it is in.
+
+    A backslash at the end of a line continues the command on the next one.
+    """
+    return _lines_with_quoted_scripts(_LINE_CONTINUATION.sub(" ", text))
+
+
+def _as_found_in(snippet: str, line: str) -> str:
+    """The snippet if the line holds it as written; otherwise the line, so it can be located."""
+    return snippet if snippet in line else line.strip()[:200]
+
+
+def _pipe_to_interpreter_matches(
+    text: str, lines: list[tuple[str, str]] | None = None
+) -> list[str]:
+    """Find `curl ... | bash`: a download piped into a shell or into python reading stdin.
+
+    Also found inside quotes that something runs: `bash -c "curl ... | bash"`, a JSON or YAML
+    command value, `os.popen("curl ... | bash")`.
+    """
+    matches: list[str] = []
+    for line, source in _command_lines(text) if lines is None else lines:
         if "|" not in line or not _FETCHER.search(line):
             continue
-        for stages in _split_commands(line):
-            active = None
-            for end, (stage, seen) in enumerate(stages):
-                if active is not None and _reads_script_from_stdin(stage):
-                    # The snippet starts at the download command, not at the words before it.
-                    download = stages[active][0]
-                    fetcher = _FETCHER.search(download)
-                    download = download[fetcher.start() :] if fetcher else download
-                    # The snippet is cut from the line as written, spacing around each | included,
-                    # so the scanner can find it in the text and report its line.
-                    rest = [_read_stage(s)[1] for s, _ in stages[active + 1 : end + 1]]
-                    start = line.find(download.strip())
-                    stop = line.find(rest[-1], start) + len(rest[-1]) if start >= 0 else -1
-                    if start >= 0 and stop > start:
-                        matches.append(line[start:stop][:200])
-                    else:
-                        matches.append(" | ".join(p.strip() for p in [download, *rest])[:200])
-                    break
-                if active is not None and _stage_replaces_download(stage):
-                    active = None  # this stage replaces what the download sent on
-                # Checked on its own: the stage that replaced one download can start another, as
-                # `echo "$(curl ...)"` does, and what it prints is what reaches the shell.
-                if active is None and _is_download(stage, seen):
-                    active = end
+        found = _pipe_matches_in_line(line)
+        matches.extend(found if line is source else [_as_found_in(m, source) for m in found])
+    return matches
+
+
+def _pipe_matches_in_line(line: str) -> list[str]:
+    """Each `curl ... | bash` among the commands of one line."""
+    matches: list[str] = []
+    for stages in _split_commands(line):
+        active = None
+        for end, (stage, seen) in enumerate(stages):
+            if active is not None and _reads_script_from_stdin(stage):
+                # The snippet starts at the download command, not at the words before it.
+                download = stages[active][0]
+                fetcher = _FETCHER.search(download)
+                download = download[fetcher.start() :] if fetcher else download
+                # The snippet is cut from the line as written, spacing around each | included,
+                # so the scanner can find it in the text and report its line.
+                rest = [_read_stage(s)[1] for s, _ in stages[active + 1 : end + 1]]
+                start = line.find(download.strip())
+                stop = line.find(rest[-1], start) + len(rest[-1]) if start >= 0 else -1
+                if start >= 0 and stop > start:
+                    matches.append(line[start:stop][:200])
+                else:
+                    matches.append(" | ".join(p.strip() for p in [download, *rest])[:200])
+                break
+            if active is not None and _stage_replaces_download(stage):
+                active = None  # this stage replaces what the download sent on
+            # Checked on its own: the stage that replaced one download can start another, as
+            # `echo "$(curl ...)"` does, and what it prints is what reaches the shell.
+            if active is None and _is_download(stage, seen):
+                active = end
     return matches
 
 
@@ -3082,11 +3214,13 @@ def _source_reads_stdin(arguments: list[str]) -> bool:
     return True
 
 
-def _redirection_to_interpreter_matches(text: str) -> list[str]:
-    """Find a download run through a here-string, process substitution or `source`."""
+def _redirection_to_interpreter_matches(
+    text: str, lines: list[tuple[str, str]] | None = None
+) -> list[str]:
+    """Find a download run through a here-string, process substitution or `source`,
+    also inside quotes that something runs."""
     matches: list[str] = []
-    text = _LINE_CONTINUATION.sub(" ", text)
-    for line in text.splitlines():
+    for line, source in _command_lines(text) if lines is None else lines:
         if "<" not in line or not _FETCHER.search(line):
             continue
         for stages in _split_commands(line):
@@ -3111,7 +3245,7 @@ def _redirection_to_interpreter_matches(text: str) -> list[str]:
                 else:
                     found = None
                 if found:
-                    matches.append(shown[:200])
+                    matches.append(_as_found_in(shown[:200], source))
     return matches
 
 
@@ -3120,11 +3254,12 @@ def _check_rug_pull(text: str) -> list[str]:
     # runs never appears in readable form: exec(base64.b64decode(...)),
     # exec(zlib.decompress(...)), eval(atob(...)). Decoding next to the call, as in
     # `eval(x); b64decode(y)`, is not a match (see _executed_source).
+    lines = _command_lines(text)  # read once, shared by the two download checks
     return (
         [m.group(0) for m in _RUG_PULL_RE.finditer(text)]
         + _run_decoded_matches(text)
-        + _pipe_to_interpreter_matches(text)
-        + _redirection_to_interpreter_matches(text)
+        + _pipe_to_interpreter_matches(text, lines)
+        + _redirection_to_interpreter_matches(text, lines)
     )
 
 
@@ -3143,7 +3278,8 @@ RULE_RUG_PULL = Rule(
         "Buffer.from base64), "
         "so the code that runs never appears in readable form (Snyk ToxicSkills). "
         "A script fetched with curl or wget and piped into a shell (curl ... | bash) "
-        "is flagged as well, since the skill can run anything the server sends."
+        "is flagged as well, since the skill can run anything the server sends, "
+        "including inside quotes that something runs, such as bash -c or a JSON hook command."
     ),
     remediation=(
         "Skills must be static and self-contained. Any self-modification or "
