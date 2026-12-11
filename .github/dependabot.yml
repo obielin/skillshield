@@ -1,9 +1,18 @@
 version: 2
 updates:
-  # SkillShield has no runtime dependencies, so only the GitHub Actions
-  # used in CI and publishing need watching.
+  # SkillShield has no runtime dependencies, so only the GitHub Actions used in CI and
+  # publishing, and the Docker image's base, need watching. Actions are pinned to a commit
+  # with the version in a comment; Dependabot updates both.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 1
