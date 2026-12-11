@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": ["Bash(npm run test:*)", "Bash(npm run lint)", "Read"],
+    "deny": ["Read(./.env)"]
+  },
+  "mcpServers": {
+    "docs": {
+      "command": "npx",
+      "args": ["-y", "example-docs-server@1.4.2"],
+      "env": {"API_KEY": "${EXAMPLE_API_KEY}"}
+    }
+  }
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -155,6 +156,22 @@ def _read_text(path: Path, encoding: str = "utf-8") -> str:
     with path.open("rb") as source:
         data = source.read()
     return decode_text(data, encoding)
+
+
+# Agent settings files that must be strict JSON (VS Code's mcp.json allows comments, so it
+# is not listed). One that cannot be parsed is never reported as SAFE: SG-031 cannot read it.
+_AGENT_SETTINGS_NAMES = {".mcp.json", "claude_desktop_config.json", "mcp_config.json"}
+_AGENT_SETTINGS_IN_FOLDER = {
+    (".claude", "settings.json"),
+    (".claude", "settings.local.json"),
+    (".cursor", "mcp.json"),
+}
+
+
+def _is_agent_settings_file(path: Path) -> bool:
+    return path.name in _AGENT_SETTINGS_NAMES or (path.parent.name, path.name) in (
+        _AGENT_SETTINGS_IN_FOLDER
+    )
 
 
 # How much of a .jsonl file is read to decide whether it is a tool listing.
@@ -838,6 +855,11 @@ class SkillScanner:
                 listing = parse_listing(text, p.suffix, p.name)
             except ListingError as e:
                 broken = f"malformed MCP tool listing: {e}"
+        if not broken and _is_agent_settings_file(p):
+            try:
+                json.loads(text)
+            except (ValueError, RecursionError) as e:
+                broken = f"malformed agent settings file: {e}"
         result = self.scan_text(
             text,
             name=p.name,

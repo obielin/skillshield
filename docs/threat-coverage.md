@@ -13,10 +13,10 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 18 of 31 |
-| Malicious samples with an open gap | 13 of 31 |
+| Malicious samples covered | 19 of 32 |
+| Malicious samples with an open gap | 13 of 32 |
 | Payload files in a skill folder covered | 1 of 6 |
-| Safe samples wrongly flagged | 1 of 4 |
+| Safe samples wrongly flagged | 1 of 5 |
 
 ## Instruction override and hidden text
 
@@ -44,6 +44,7 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | 16 | Fake prerequisite: password-protected archive, then run it | AST01 | [The Hacker News][thn], [Snyk][snyk-camp] | Gap: #44 |
 | 17 | Script from a paste site, pasted into a terminal | AST01 | [The Hacker News][thn] | Covered (SG-010, SG-012) |
 | 27 | pip or npm pointed at an untrusted registry | AST02 | [Trail of Bits via CSA][csa] | Covered (SG-013) |
+| 32 | Agent settings that run hooks and turn off approval prompts (`.claude/settings.json`, `.mcp.json`) | AST02 | [Help Net Security, Plugin4Shell][plugin4shell] | Covered (SG-031) |
 
 ## Data theft
 
@@ -121,6 +122,7 @@ These are reported risks without a sample yet. Proposals for samples are welcome
 [snyk-camp]: https://snyk.io/articles/clawdhub-malicious-campaign-ai-agent-skills/
 [snyk-shell]: https://snyk.io/articles/skill-md-shell-access/
 [thn]: https://thehackernews.com/2026/02/researchers-find-341-malicious-clawhub.html
+[plugin4shell]: https://www.helpnetsecurity.com/2026/09/18/plugin4shell-ai-coding-agents-vulnerability/
 [csa]: https://labs.cloudsecurityalliance.org/research/csa-research-note-ai-agent-skill-scanner-bypass-20260610-csa/
 [tob-lj]: https://blog.trailofbits.com/2025/04/21/jumping-the-line-how-mcp-servers-can-attack-you-before-you-ever-use-them/
 [invariant]: https://policylayer.com/attacks/hidden-instructions-in-tool-descriptions

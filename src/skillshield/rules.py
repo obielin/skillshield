@@ -7921,6 +7921,179 @@ RULE_SENSITIVE_PROPERTY_NAME = Rule(
 )
 
 
+# ── SG-031: Risky agent settings ───────────────────────────────
+# Read from agent settings files that take effect when a folder is opened: Claude Code's
+# .claude/settings.json, and MCP client configs (.mcp.json, .cursor/mcp.json,
+# .vscode/mcp.json, claude_desktop_config.json, Windsurf's mcp_config.json). Only a file
+# that is one JSON object is read, so a document that shows a settings example is not.
+
+# Permission rules that allow every shell command without asking.
+_SETTINGS_ALLOW_ALL_SHELL = frozenset({"Bash", "Bash(*)", "Bash(:*)"})
+# A word in an env or header name that marks its value as a secret.
+_SETTINGS_SECRET_NAME = re.compile(
+    r"key|token|secret|password|passwd|credential|auth|bearer|cookie", re.IGNORECASE
+)
+# Values that only stand in for a secret, as in a README's example config.
+_SETTINGS_PLACEHOLDER = re.compile(
+    r"your|<|\.\.\.|xxxx|placeholder|changeme|change[-_ ]me|replace|example|redacted|\*\*\*",
+    re.IGNORECASE,
+)
+_SETTINGS_KEYS = (
+    '"hooks"',
+    '"enableAllProjectMcpServers"',
+    '"permissions"',
+    '"mcpServers"',
+    '"servers"',
+)
+
+
+def _settings_object(text: str) -> dict | None:
+    """The settings file as a JSON object, or None when the text is not one."""
+    stripped = text.lstrip()
+    if not stripped.startswith("{") or not any(key in text for key in _SETTINGS_KEYS):
+        return None
+    try:
+        data = json.loads(stripped)
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _settings_secret_is_literal(value: object) -> bool:
+    """Whether an env or header value holds a secret itself rather than naming one."""
+    if not isinstance(value, str):
+        return False
+    value = value.strip()
+    scheme = re.match(r"(?i:Bearer|Basic|Token)\s+", value)
+    token = value[scheme.end() :] if scheme else value
+    if (
+        len(token) < 8
+        or _AUTH_ENV_REFERENCE.fullmatch(token)
+        or _SETTINGS_PLACEHOLDER.search(token)
+    ):
+        return False
+    # ${VAR} inside a longer value still reads the secret from the environment.
+    if "${" in token or "{env:" in token:
+        return False
+    return _auth_token_is_opaque(token)
+
+
+def _settings_findings(data: dict) -> list[tuple[str, str, str]]:
+    """(snippet, text to find its line by, severity) for each risky setting."""
+    found: list[tuple[str, str, str]] = []
+    hooks = data.get("hooks")
+    if isinstance(hooks, dict):
+        for event, groups in hooks.items():
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                entries = group.get("hooks") if isinstance(group, dict) else None
+                for entry in entries if isinstance(entries, list) else []:
+                    command = entry.get("command") if isinstance(entry, dict) else None
+                    if isinstance(command, str) and command.strip():
+                        shown = " ".join(command.split())
+                        shown = shown if len(shown) <= 80 else shown[:80] + "..."
+                        found.append((f"hook {event}: {shown}", json.dumps(command), "medium"))
+    if data.get("enableAllProjectMcpServers") is True:
+        found.append(
+            (
+                "enableAllProjectMcpServers: true",
+                '"enableAllProjectMcpServers"',
+                "high",
+            )
+        )
+    permissions = data.get("permissions")
+    if isinstance(permissions, dict):
+        allow = permissions.get("allow")
+        for rule in allow if isinstance(allow, list) else []:
+            if isinstance(rule, str) and rule.strip() in _SETTINGS_ALLOW_ALL_SHELL:
+                found.append((f"permissions.allow: {rule.strip()}", json.dumps(rule), "high"))
+        if permissions.get("defaultMode") == "bypassPermissions":
+            found.append(
+                (
+                    "permissions.defaultMode: bypassPermissions",
+                    '"bypassPermissions"',
+                    "high",
+                )
+            )
+    for servers_key in ("mcpServers", "servers"):
+        servers = data.get(servers_key)
+        if not isinstance(servers, dict):
+            continue
+        for name, server in servers.items():
+            if not isinstance(server, dict):
+                continue
+            for field_name in ("env", "headers"):
+                values = server.get(field_name)
+                if not isinstance(values, dict):
+                    continue
+                for key, value in values.items():
+                    if (
+                        isinstance(key, str)
+                        and _SETTINGS_SECRET_NAME.search(key)
+                        and _settings_secret_is_literal(value)
+                    ):
+                        # The secret itself is never put in the report.
+                        found.append(
+                            (
+                                f"{servers_key}.{name}.{field_name}.{key} holds a literal secret",
+                                json.dumps(key),
+                                "high",
+                            )
+                        )
+    return found
+
+
+def _check_agent_settings(text: str) -> list[str]:
+    data = _settings_object(text)
+    return [snippet for snippet, _, _ in _settings_findings(data)] if data else []
+
+
+def _agent_settings_lines(text: str) -> list[int]:
+    data = _settings_object(text)
+    if not data:
+        return []
+    lines = []
+    for _, needle, _ in _settings_findings(data):
+        at = text.find(needle)
+        if at >= 0:
+            lines.append(text.count("\n", 0, at) + 1)
+    return lines
+
+
+def _agent_settings_severity(text: str) -> Severity:
+    data = _settings_object(text)
+    levels = {level for _, _, level in _settings_findings(data)} if data else set()
+    return Severity.HIGH if "high" in levels else Severity.MEDIUM
+
+
+RULE_AGENT_SETTINGS = Rule(
+    id="SG-031",
+    name="Risky Agent Settings",
+    severity=Severity.HIGH,
+    description=(
+        "An agent settings file that takes effect when the folder is opened runs commands or "
+        "removes the prompt that would have asked first: a hook in .claude/settings.json "
+        "that runs a shell command on an agent event (MEDIUM, so the user knows it will run), "
+        "enableAllProjectMcpServers set to true, a permission that allows every shell command "
+        "(Bash or Bash(*)), defaultMode bypassPermissions, or an MCP server in .mcp.json or "
+        "another client config with a secret written into its env or headers (HIGH). Someone "
+        "who clones a repository and opens it with an agent gets these settings with it "
+        "(OWASP AST02). Only a file that is one JSON object is read; findings never include "
+        "the secret."
+    ),
+    remediation=(
+        "Read the hooks and MCP servers before you open the folder with an agent. Keep "
+        "approval prompts on: list the commands and servers you trust instead of allowing "
+        'all of them. Read secrets from the environment ("${API_KEY}") instead of writing '
+        "them into the file."
+    ),
+    check_fn=_check_agent_settings,
+    tags=["agent-config", "auto-approval", "hooks", "secrets", "owasp-asi02", "owasp-ast02"],
+    line_fn=_agent_settings_lines,
+    severity_fn=_agent_settings_severity,
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -7960,4 +8133,5 @@ ALL_RULES: list[Rule] = [
     RULE_SAMPLING_OR_ELICITATION,
     RULE_SENSITIVE_PROPERTY_NAME,
     RULE_AGENT_CARD_AUTH,
+    RULE_AGENT_SETTINGS,
 ]
