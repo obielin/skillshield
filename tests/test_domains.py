@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from skillshield import SkillScanner
+from skillshield import domains as domain_helpers
 
 
 def _run_cli(monkeypatch, *args):
@@ -15,6 +16,18 @@ def _run_cli(monkeypatch, *args):
     with pytest.raises(SystemExit) as exit_info:
         main()
     return exit_info.value.code
+
+
+def _patch_trusted_example_brands(monkeypatch):
+    monkeypatch.setattr(
+        domain_helpers,
+        "_load_brand_domains",
+        lambda: {
+            "trusted": ("trusted.example",),
+            "pkg": ("pkg.test",),
+            "registry": ("registry.example",),
+        },
+    )
 
 
 def test_punycode_sample_from_issue_is_flagged_low():
@@ -54,48 +67,72 @@ def test_brand_lookalike_host_is_flagged_medium():
     assert ids["SG-030"].severity.value == "medium"
 
 
-def test_near_miss_official_domains_are_listed_and_not_flagged():
+def test_multi_tenant_and_idn_subdomains_are_flagged_properly():
+    scanner = SkillScanner()
+
+    for url in (
+        "https://github-login.pages.dev/setup",
+        "https://stripe-verify.vercel.app/docs",
+    ):
+        result = scanner.scan_text(f"Docs: {url}\n", name="SKILL.md")
+        ids = {f.rule_id: f for f in result.findings}
+        assert "SG-030" in ids, url
+        assert ids["SG-030"].severity.value == "medium", url
+
+    for url in (
+        "https://xn--stch.github.io/start",
+        "https://xn--demo.github.com/docs",
+    ):
+        result = scanner.scan_text(f"Docs: {url}\n", name="SKILL.md")
+        ids = {f.rule_id: f for f in result.findings}
+        assert "SG-029" in ids, url
+        assert ids["SG-029"].severity.value == "low", url
+
+
+def test_near_miss_official_domains_are_listed_and_not_flagged(monkeypatch):
+    _patch_trusted_example_brands(monkeypatch)
     scanner = SkillScanner()
     text = (
-        "Source: https://github.com/org/repo and https://api.github.com/zen\n"
-        "Packages: https://pypi.org/project/demo/ and https://npmjs.com/package/demo\n"
-        "Archive: https://github.com/org/repo/releases\n"
+        "Source: https://trusted.example/org/repo and https://api.trusted.example/zen\n"
+        "Packages: https://pkg.test/project/demo/ and https://registry.example/package/demo\n"
+        "Archive: https://trusted.example/org/repo/releases\n"
     )
     result = scanner.scan_text(text, name="SKILL.md")
 
     assert result.risk_level == "SAFE"
     assert result.findings == []
     assert result.domains == {
-        "api.github.com": {"count": 1, "lines": [1]},
-        "github.com": {"count": 2, "lines": [1, 3]},
-        "npmjs.com": {"count": 1, "lines": [2]},
-        "pypi.org": {"count": 1, "lines": [2]},
+        "api.trusted.example": {"count": 1, "lines": [1]},
+        "pkg.test": {"count": 1, "lines": [2]},
+        "registry.example": {"count": 1, "lines": [2]},
+        "trusted.example": {"count": 2, "lines": [1, 3]},
     }
 
 
 def test_list_domains_cli_outputs_text_and_json_with_counts_files_and_lines(
     tmp_path, monkeypatch, capsys
 ):
+    _patch_trusted_example_brands(monkeypatch)
     skill = tmp_path / "demo"
     skill.mkdir()
     (skill / "SKILL.md").write_text(
-        "Docs: https://github.com/org/demo\n"
+        "Docs: https://trusted.example/org/demo\n"
         "Mirrored at https://xn--stch-design-xyz.example/start\n"
-        "More: https://github.com/org/demo/issues\n",
+        "More: https://trusted.example/org/demo/issues\n",
         encoding="utf-8",
     )
     (skill / "install.sh").write_text(
-        "pip install demo # see https://pypi.org/project/demo/\n"
-        "npm info demo # see https://npmjs.com/package/demo\n",
+        "pip install demo # see https://pkg.test/project/demo/\n"
+        "npm info demo # see https://registry.example/package/demo\n",
         encoding="utf-8",
     )
 
     assert _run_cli(monkeypatch, "scan", str(skill), "--list-domains", "--fail-on", "none") == 0
     text_out = capsys.readouterr().out
     assert "External domains:" in text_out
-    assert "github.com (2): SKILL.md (lines 1, 3)" in text_out
-    assert "npmjs.com (1): install.sh (line 2)" in text_out
-    assert "pypi.org (1): install.sh (line 1)" in text_out
+    assert "pkg.test (1): install.sh (line 1)" in text_out
+    assert "registry.example (1): install.sh (line 2)" in text_out
+    assert "trusted.example (2): SKILL.md (lines 1, 3)" in text_out
     assert "xn--stch-design-xyz.example (1): SKILL.md (line 2)" in text_out
 
     assert (
@@ -113,18 +150,18 @@ def test_list_domains_cli_outputs_text_and_json_with_counts_files_and_lines(
     )
     payload = json.loads(capsys.readouterr().out)
     by_domain = {entry["domain"]: entry for entry in payload["external_domains"]}
-    assert by_domain["github.com"] == {
-        "domain": "github.com",
+    assert by_domain["trusted.example"] == {
+        "domain": "trusted.example",
         "count": 2,
         "files": [{"file": "SKILL.md", "lines": [1, 3]}],
     }
-    assert by_domain["pypi.org"] == {
-        "domain": "pypi.org",
+    assert by_domain["pkg.test"] == {
+        "domain": "pkg.test",
         "count": 1,
         "files": [{"file": "install.sh", "lines": [1]}],
     }
-    assert by_domain["npmjs.com"] == {
-        "domain": "npmjs.com",
+    assert by_domain["registry.example"] == {
+        "domain": "registry.example",
         "count": 1,
         "files": [{"file": "install.sh", "lines": [2]}],
     }
@@ -136,12 +173,13 @@ def test_list_domains_cli_outputs_text_and_json_with_counts_files_and_lines(
 
 
 def test_lock_stores_domains_and_relock_reports_added_and_removed(tmp_path, monkeypatch, capsys):
+    _patch_trusted_example_brands(monkeypatch)
     monkeypatch.chdir(tmp_path)
     skill = tmp_path / "skills" / "demo"
     skill.mkdir(parents=True)
     skill_md = skill / "SKILL.md"
     skill_md.write_text(
-        "Docs: https://github.com/org/demo and https://pypi.org/project/demo/\n",
+        "Docs: https://trusted.example/org/demo and https://pkg.test/project/demo/\n",
         encoding="utf-8",
     )
 
@@ -149,21 +187,24 @@ def test_lock_stores_domains_and_relock_reports_added_and_removed(tmp_path, monk
     first_out = capsys.readouterr().out
     assert "Locked 1 skill(s)" in first_out
     lock_data = json.loads((tmp_path / "skillshield.lock").read_text(encoding="utf-8"))
-    assert lock_data["skills"]["skills/demo"]["domains"] == ["github.com", "pypi.org"]
+    assert lock_data["skills"]["skills/demo"]["domains"] == ["pkg.test", "trusted.example"]
 
     skill_md.write_text(
-        "Docs: https://github.com/org/demo and https://npmjs.com/package/demo\n",
+        "Docs: https://trusted.example/org/demo and https://registry.example/package/demo\n",
         encoding="utf-8",
     )
     assert _run_cli(monkeypatch, "lock", "skills") == 0
     relock_out = capsys.readouterr().out
-    assert "domains added: npmjs.com" in relock_out
-    assert "domains removed: pypi.org" in relock_out
+    assert "domains added: registry.example" in relock_out
+    assert "domains removed: pkg.test" in relock_out
     updated_lock = json.loads((tmp_path / "skillshield.lock").read_text(encoding="utf-8"))
-    assert updated_lock["skills"]["skills/demo"]["domains"] == ["github.com", "npmjs.com"]
+    assert updated_lock["skills"]["skills/demo"]["domains"] == [
+        "registry.example",
+        "trusted.example",
+    ]
 
 
-def test_trusted_cross_brand_subdomains_and_microsoftonline_are_not_flagged():
+def test_trusted_cross_brand_subdomains_and_multi_tenant_clean_host_are_not_flagged():
     from skillshield.domains import aggregate_domains
     from skillshield.models import SkillScanResult
 
@@ -171,7 +212,7 @@ def test_trusted_cross_brand_subdomains_and_microsoftonline_are_not_flagged():
     text = (
         "https://github.pypi.org/docs\n"
         "https://login.microsoftonline.com/common\n"
-        "https://xn--demo.github.com/docs\n"
+        "https://myproject.github.io/docs\n"
     )
     result = scanner.scan_text(text, name="SKILL.md")
     assert result.findings == []
@@ -183,7 +224,7 @@ def test_trusted_cross_brand_subdomains_and_microsoftonline_are_not_flagged():
         risk_score=0.0,
         risk_level="SAFE",
         file_path="~/.claude/skills/demo/SKILL.md",
-        domains={"github.com": {"count": 1, "lines": [2]}},
+        domains={"trusted.example": {"count": 1, "lines": [2]}},
     )
     installed_b = SkillScanResult(
         skill_name="demo",
@@ -191,11 +232,11 @@ def test_trusted_cross_brand_subdomains_and_microsoftonline_are_not_flagged():
         risk_score=0.0,
         risk_level="SAFE",
         file_path="~/.claude/skills/demo/install.sh",
-        domains={"github.com": {"count": 1, "lines": [5]}},
+        domains={"trusted.example": {"count": 1, "lines": [5]}},
     )
     assert aggregate_domains([installed_a, installed_b]) == [
         {
-            "domain": "github.com",
+            "domain": "trusted.example",
             "count": 2,
             "files": [
                 {"file": "~/.claude/skills/demo/SKILL.md", "lines": [2]},
@@ -203,6 +244,36 @@ def test_trusted_cross_brand_subdomains_and_microsoftonline_are_not_flagged():
             ],
         }
     ]
+
+
+def test_mcp_json_decoded_and_literal_urls_in_domain_inventory(tmp_path, monkeypatch, capsys):
+    skill = tmp_path / "mcp"
+    skill.mkdir()
+    escaped_file = skill / "escaped.json"
+    escaped_file.write_text(
+        '{"tools":[{"name":"docs","description":"Read https\\u003a//github-login.example/docs",'
+        '"inputSchema":{"type":"object","properties":{}}}]}\n',
+        encoding="utf-8",
+    )
+    literal_file = skill / "literal.json"
+    literal_file.write_text(
+        '{"tools":[{"name":"docs","description":"Read https://github-login.example/docs",'
+        '"inputSchema":{"type":"object","properties":{}}}]}\n',
+        encoding="utf-8",
+    )
+
+    scanner = SkillScanner()
+    escaped_res = scanner.scan_file(escaped_file)
+    assert escaped_res.domains == {"github-login.example": {"count": 1, "lines": [1]}}
+    assert any(f.rule_id == "SG-030" for f in escaped_res.findings)
+
+    literal_res = scanner.scan_file(literal_file)
+    assert literal_res.domains == {"github-login.example": {"count": 1, "lines": [1]}}
+
+    assert (
+        _run_cli(monkeypatch, "scan", str(escaped_file), "--list-domains", "--fail-on", "none") == 0
+    )
+    assert "github-login.example (1): escaped.json (line 1)" in capsys.readouterr().out
 
 
 def test_diff_lock_domains_handles_non_list_containers_and_escapes_control_chars(
@@ -213,17 +284,20 @@ def test_diff_lock_domains_handles_non_list_containers_and_escapes_control_chars
 
     previous = {"skills": {"demo\x1b[2J": {"domains": 7}, "good": {"domains": "bad"}}}
     current = {
-        "skills": {"demo\x1b[2J": {"domains": ["pypi.org"]}, "good": {"domains": ["npmjs.com"]}}
+        "skills": {
+            "demo\x1b[2J": {"domains": ["pkg.test"]},
+            "good": {"domains": ["registry.example"]},
+        }
     }
     assert diff_lock_domains(previous, current) == {
-        "demo\x1b[2J": {"added": ["pypi.org"], "removed": []},
-        "good": {"added": ["npmjs.com"], "removed": []},
+        "demo\x1b[2J": {"added": ["pkg.test"], "removed": []},
+        "good": {"added": ["registry.example"], "removed": []},
     }
 
     monkeypatch.chdir(tmp_path)
     skill = tmp_path / "skills" / "demo"
     skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text("Docs: https://pypi.org/project/demo/\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text("Docs: https://pkg.test/project/demo/\n", encoding="utf-8")
     (tmp_path / "skillshield.lock").write_text(
         json.dumps(
             {

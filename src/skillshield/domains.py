@@ -173,13 +173,40 @@ def is_punycode_or_mixed_script(host: str) -> bool:
     return len(scripts) > 1
 
 
+_MULTI_TENANT_HOSTING_SUFFIXES = frozenset(
+    {"pages.dev", "workers.dev", "vercel.app", "github.io", "gitlab.io"}
+)
+
+
 def _matches_official_domain(host: str, official_domains: tuple[str, ...]) -> bool:
     return any(host == official or host.endswith(f".{official}") for official in official_domains)
 
 
+def _non_multi_tenant_domains(official_domains: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(d for d in official_domains if d not in _MULTI_TENANT_HOSTING_SUFFIXES)
+
+
 def _is_trusted_domain(host: str, brands: dict[str, tuple[str, ...]] | None = None) -> bool:
+    """True when ``host`` matches a non-multi-tenant official domain in ``brands``.
+
+    Single-operator official domains (including cross-brand subdomains such as
+    ``github.pypi.org``) are trusted, whereas multi-tenant user-content suffixes
+    (``pages.dev``, ``workers.dev``, ``vercel.app``, ``github.io``, ``gitlab.io``)
+    are never granted blanket trust.
+    """
     brand_map = brands if brands is not None else _load_brand_domains()
-    return any(_matches_official_domain(host, domains) for domains in brand_map.values())
+    return any(
+        _matches_official_domain(host, _non_multi_tenant_domains(domains))
+        for domains in brand_map.values()
+    )
+
+
+def _multi_tenant_prefix(host: str) -> str | None:
+    for suffix in _MULTI_TENANT_HOSTING_SUFFIXES:
+        dot_suffix = f".{suffix}"
+        if host.endswith(dot_suffix) and len(host) > len(dot_suffix):
+            return host[: -len(dot_suffix)]
+    return None
 
 
 def matched_brand_lookalike(host: str) -> str | None:
@@ -188,11 +215,17 @@ def matched_brand_lookalike(host: str) -> str | None:
     if _is_trusted_domain(host, brands):
         return None
     folded = host.translate(_CONFUSABLE_CHARS)
-    labels = folded.split(".")
-    registrable_body = ".".join(labels[:-1]) if len(labels) > 1 else folded
+    tenant_prefix = _multi_tenant_prefix(folded)
+    if tenant_prefix is not None:
+        registrable_body = tenant_prefix
+    else:
+        labels = folded.split(".")
+        registrable_body = ".".join(labels[:-1]) if len(labels) > 1 else folded
     # Also check suffix labels before TLD, stripping common English prefix false positives.
     body_without_philanthropic = registrable_body.replace("philanthropic", "")
-    for brand in brands:
+    for brand, official_domains in brands.items():
+        if _matches_official_domain(host, _non_multi_tenant_domains(official_domains)):
+            continue
         haystack = body_without_philanthropic if brand == "anthropic" else registrable_body
         if brand in haystack:
             return brand
@@ -201,11 +234,8 @@ def matched_brand_lookalike(host: str) -> str | None:
 
 def suspicious_idn_urls(text: str) -> list[str]:
     """Return unique URLs whose host is punycode (``xn--``) or mixes Unicode scripts."""
-    brands = _load_brand_domains()
     seen: dict[str, None] = {}
     for raw, host in find_url_hosts(text):
-        if _is_trusted_domain(host, brands):
-            continue
         if is_punycode_or_mixed_script(host):
             seen.setdefault(raw, None)
     return list(seen)
