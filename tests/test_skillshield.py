@@ -4752,7 +4752,7 @@ class TestCompiledPythonPayload:
             "tool.pyc",
         ]
         assert all(r.findings[0].rule_id == "SG-014" for r in report.results)
-        assert report.metadata == {"unscanned": [".venv/pyvenv.cfg"]}
+        assert report.metadata == {"unscanned": [".venv/"]}
         assert "UNSCANNED (1)" in report.summary()
 
     def test_directory_scan_lists_files_it_did_not_scan(self, tmp_path):
