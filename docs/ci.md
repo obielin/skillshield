@@ -1,6 +1,6 @@
 # Running SkillShield in CI
 
-The GitHub Action, GitHub code scanning, and other CI systems.
+The GitHub Action, GitHub code scanning, a pre-commit hook, and other CI systems.
 
 
 ## GitHub Action
@@ -68,6 +68,30 @@ jobs:
 ```
 
 The `if:` line uploads the report even when the scan step fails because of findings, and skips the upload when the scan stopped before writing a report. Findings then show under **Security > Code scanning alerts**, linked to the file and line.
+
+## Pre-commit
+
+[pre-commit](https://pre-commit.com) runs SkillShield on the skill files in each commit, before the commit is made. Add this to `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/obielin/skillshield
+    rev: v1.5.0
+    hooks:
+      - id: skillshield
+```
+
+Then run `pre-commit install` once. A commit with a HIGH or CRITICAL file stops, and the report says why.
+
+The hook checks `SKILL.md` files anywhere, agent rule files (`.cursorrules`, `.windsurfrules`, `.roorules`, `.rules`), and every text file under a `skills`, `.claude`, `.cursor`, `.clinerules`, `.roo`, `.agents`, `.codex` or `.gemini` folder. To check other files, or to change when it fails, set `files` or `args`:
+
+```yaml
+      - id: skillshield
+        files: ^agents/
+        args: [--fail-on, medium, --ignore-file, .skillshield-ignore]
+```
+
+`skillshield scan` takes any number of files and folders, so the hook reports on all of them at once. `--ignore-file` applies here as it does to a scan you run yourself (see [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding)).
 
 ## Other CI systems
 

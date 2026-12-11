@@ -7,6 +7,7 @@ Every command and option, how a scan treats GitHub URLs and installed skills, ex
 ```bash
 skillshield scan SKILL.md                  # scan one file
 skillshield scan ./skills/                 # scan a directory
+skillshield scan SKILL.md rules/ notes.md  # scan several files and folders as one report
 skillshield scan --installed               # scan skills already installed for local agents
 skillshield scan - < SKILL.md              # scan stdin
 skillshield check "some text to scan"      # scan text given on the command line
