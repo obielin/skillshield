@@ -149,11 +149,17 @@ def test_reject_inconsistent_labels_and_stale_adjudications(tmp_path):
         summarize([row, row])
 
 
-def test_reject_links_nested_roots_and_oversize(tmp_path):
+def test_reject_links(tmp_path):
     path = fixture(tmp_path, "link")
-    (path / "link.txt").symlink_to(path / "SKILL.md")
+    try:
+        (path / "link.txt").symlink_to(path / "SKILL.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available")
     with pytest.raises(ValueError, match="Links"):
         scan_skill(path, "link", "uncertain", "Test.", {})
+
+
+def test_reject_nested_roots_and_oversize(tmp_path):
     nested = fixture(tmp_path, "nested")
     fixture(nested, "child")
     with pytest.raises(ValueError, match="Nested"):
@@ -187,9 +193,27 @@ def test_scanner_error_and_warning_are_not_clean_negatives(tmp_path, monkeypatch
             [SkillScanResult("SKILL.md", [], 0.0, "ERROR", error="synthetic read error")]
         ),
     )
-    failed = scan_skill(path, "failed", "negative", "Harmless fixture.", {})
+    failed = scan_skill(
+        path, "failed", "negative", "Harmless fixture.", {("SKILL.md", "SG-001"): REVIEW}
+    )
     assert failed.errors == ("SKILL.md",)
-    assert summarize([failed])["alert_rate"] == rate(0, 0)
+    report = summarize([failed])
+    assert report["alert_rate"] == rate(0, 0)
+    assert report["counts"]["attempted"] == report["counts"]["failed"] == 1
+    assert report["counts"]["eligible_negatives"] == 0
+    (path / "other.md").write_text(CLEAN, encoding="utf-8")
+    monkeypatch.setattr(
+        SkillScanner,
+        "scan_directory",
+        lambda *_: BatchScanReport(
+            [
+                SkillScanResult("SKILL.md", [], 0.0, "ERROR", error="synthetic read error"),
+                SkillScanResult("other.md", [], 0.0, "SAFE"),
+            ]
+        ),
+    )
+    with pytest.raises(ValueError, match="absent"):
+        scan_skill(path, "mixed", "negative", "Harmless fixture.", {("other.md", "SG-001"): REVIEW})
     monkeypatch.setattr(
         SkillScanner,
         "scan_directory",
@@ -206,7 +230,13 @@ def test_scanner_error_and_warning_are_not_clean_negatives(tmp_path, monkeypatch
             ]
         ),
     )
-    incomplete = scan_skill(path, "incomplete", "negative", "Harmless fixture.", {})
+    incomplete = scan_skill(
+        fixture(tmp_path, "incomplete"),
+        "incomplete",
+        "negative",
+        "Harmless fixture.",
+        {("SKILL.md", "SG-001"): REVIEW},
+    )
     assert incomplete.incomplete == ("SKILL.md",)
     assert summarize([incomplete])["counts"]["eligible_negatives"] == 0
 

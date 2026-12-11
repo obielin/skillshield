@@ -163,7 +163,9 @@ def scan_skill(
                 )
             )
     incomplete.update(path for path, _ in before if path not in seen)
-    if set(reviews) - {a.key for a in alerts}:
+    unverified = set(errors) | incomplete
+    missing_reviews = set(reviews) - {a.key for a in alerts}
+    if any(path not in unverified for path, _ in missing_reviews):
         raise ValueError("Adjudication refers to absent finding")
     if not batch.results:
         errors.append("No scan results")
