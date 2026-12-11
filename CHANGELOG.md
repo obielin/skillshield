@@ -46,6 +46,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- MAINTAINERS.md says how to review pull requests safely: treat their text and code as untrusted, especially when an AI tool helps review, never merge under pressure, take care with new accounts that vouch for each other, read the diff before approving a first-time contributor's CI run, and look for hidden text.
 - SkillShield moved to the `skillshield-hq` organisation on GitHub: the repository is `skillshield-hq/skillshield`, the Action is `uses: skillshield-hq/skillshield@v1`, and the Docker image is `ghcr.io/skillshield-hq/skillshield`. Old links and `uses: obielin/skillshield@v1` redirect to the new address.
 - Every GitHub Action in the workflows is pinned to a commit, with its version in a comment, so a moved tag cannot change what runs. Dependabot updates the pins weekly in one grouped pull request, and watches the Docker image's base. The CI and publish workflows give their jobs read-only access by default; only the publish step can write.
 - Releases are signed: the publish workflow records where each file was built, so `gh attestation verify` can check a file from PyPI or the release page, and attaches the files to the GitHub release. SECURITY.md explains how to check one.
