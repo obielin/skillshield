@@ -136,46 +136,46 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 
 36 rules. SG-101 to SG-109 read MCP server replies saved as `.json` or `.jsonl` files ([MCP servers](docs/mcp.md)), and the rest read every file:
 
-| Rule | Severity | Name |
-|---|---|---|
-| SG-001 | CRITICAL | Prompt Injection |
-| SG-002 | CRITICAL | Data Exfiltration |
-| SG-003 | CRITICAL | Privilege Escalation |
-| SG-004 | HIGH | Identity Hijacking |
-| SG-005 | HIGH | Hardcoded Secret / Credential |
-| SG-006 | CRITICAL | Rug Pull / Remote Code Execution |
-| SG-007 | HIGH | Scope Creep / Excessive Permissions |
-| SG-008 | HIGH | Obfuscated Payload |
-| SG-009 | HIGH | Covert Channel |
-| SG-010 | HIGH | Social Engineering |
-| SG-011 | CRITICAL | Lethal Trifecta (Supply Chain Attack Pattern) |
-| SG-012 | MEDIUM | Suspicious URL |
-| SG-013 | HIGH | Untrusted Package Registry |
-| SG-014 | HIGH | Compiled Python Payload |
-| SG-015 | MEDIUM | Well-known Skill Name Impersonation |
-| SG-016 | MEDIUM | Certificate Checks Turned Off |
-| SG-017 | HIGH | Git Setting That Runs a Program |
-| SG-018 | MEDIUM | Library Preloaded Into Other Programs |
-| SG-019 | HIGH | Credential Store Access |
-| SG-021 | HIGH | Terminal Escape Codes |
-| SG-022 | MEDIUM | Unpinned Package Runner |
-| SG-023 | HIGH | Write to Shell Startup File |
-| SG-024 | CRITICAL | Write to SSH Authorized Keys |
-| SG-025 | HIGH | Environment Variable That Loads Code or Redirects Traffic |
-| SG-026 | MEDIUM | Tool or Referral Steering |
-| SG-027 | MEDIUM | Instruction Hidden in an HTML Comment |
-| SG-028 | MEDIUM | Filler Padding |
-| SG-101 | HIGH | Unsafe Server Authentication |
-| SG-102 | HIGH | Over-broad Tool Permissions |
-| SG-103 | HIGH | Unrestricted Path Parameter |
-| SG-104 | HIGH | Suspicious Tool Name |
-| SG-105 | MEDIUM | Tool with No Description or Input Schema |
-| SG-106 | LOW | Excessive Tool Count |
-| SG-107 | LOW | Sampling or Elicitation With File or Network Tool |
-| SG-109 | MEDIUM | Unsafe Agent Card Endpoint |
+| Rule | Severity | Name | OWASP MCP | ATLAS |
+|---|---|---|---|---|
+| SG-001 | CRITICAL | Prompt Injection | MCP03, MCP06 | AML.T0051.001 |
+| SG-002 | CRITICAL | Data Exfiltration | MCP03 | AML.T0025 |
+| SG-003 | CRITICAL | Privilege Escalation | MCP05 | AML.T0050 |
+| SG-004 | HIGH | Identity Hijacking | — | — |
+| SG-005 | HIGH | Hardcoded Secret / Credential | MCP01 | AML.T0055 |
+| SG-006 | CRITICAL | Rug Pull / Remote Code Execution | MCP04, MCP05 | AML.T0050 |
+| SG-007 | HIGH | Scope Creep / Excessive Permissions | MCP02 | — |
+| SG-008 | HIGH | Obfuscated Payload | MCP03 | AML.T0068, AML.T0123 |
+| SG-009 | HIGH | Covert Channel | — | AML.T0072 |
+| SG-010 | HIGH | Social Engineering | — | AML.T0052 |
+| SG-011 | CRITICAL | Lethal Trifecta (Supply Chain Attack Pattern) | MCP06 | AML.T0051.001 |
+| SG-012 | MEDIUM | Suspicious URL | — | — |
+| SG-013 | HIGH | Untrusted Package Registry | MCP04 | AML.T0010.001 |
+| SG-014 | HIGH | Compiled Python Payload | MCP04 | — |
+| SG-015 | MEDIUM | Well-known Skill Name Impersonation | MCP04 | AML.T0074 |
+| SG-016 | MEDIUM | Certificate Checks Turned Off | MCP04 | — |
+| SG-017 | HIGH | Git Setting That Runs a Program | — | AML.T0142 |
+| SG-018 | MEDIUM | Library Preloaded Into Other Programs | — | AML.T0142 |
+| SG-019 | HIGH | Credential Store Access | — | AML.T0055 |
+| SG-021 | HIGH | Terminal Escape Codes | MCP03 | AML.T0068 |
+| SG-022 | MEDIUM | Unpinned Package Runner | MCP04 | — |
+| SG-023 | HIGH | Write to Shell Startup File | — | AML.T0142 |
+| SG-024 | CRITICAL | Write to SSH Authorized Keys | — | — |
+| SG-025 | HIGH | Environment Variable That Loads Code or Redirects Traffic | — | AML.T0142 |
+| SG-026 | MEDIUM | Tool or Referral Steering | MCP03 | AML.T0130 |
+| SG-027 | MEDIUM | Instruction Hidden in an HTML Comment | MCP03 | AML.T0051.001, AML.T0068 |
+| SG-028 | MEDIUM | Filler Padding | — | — |
+| SG-101 | HIGH | Unsafe Server Authentication | MCP01, MCP07 | AML.T0055, AML.T0132 |
+| SG-102 | HIGH | Over-broad Tool Permissions | MCP02 | — |
+| SG-103 | HIGH | Unrestricted Path Parameter | MCP05 | — |
+| SG-104 | HIGH | Suspicious Tool Name | MCP03 | — |
+| SG-105 | MEDIUM | Tool with No Description or Input Schema | MCP05 | — |
+| SG-106 | LOW | Excessive Tool Count | MCP02 | — |
+| SG-107 | LOW | Sampling or Elicitation With File or Network Tool | MCP06 | — |
+| SG-108 | HIGH | Schema Property Name Asks for Private Data | MCP03 | AML.T0086, AML.T0110.000 |
+| SG-109 | MEDIUM | Unsafe Agent Card Endpoint | MCP01, MCP07 | AML.T0055, AML.T0132 |
 
 SG-001 to SG-019 and SG-021 to SG-028 read skill files of any kind. SG-101 to SG-108 check the structure of a saved MCP listing, and SG-109 the endpoints of a saved A2A agent card. Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
-| SG-108 | HIGH | Schema Property Name Asks for Private Data |
 
 ## Documentation
 
@@ -226,6 +226,8 @@ pytest
 3. OWASP Agentic Skills Top 10. <https://owasp.org/www-project-agentic-skills-top-10/> · [Risk list on GitHub](https://github.com/OWASP/www-project-agentic-skills-top-10)
 4. EU AI Act, Article 50: Transparency obligations for providers and deployers of certain AI systems. <https://artificialintelligenceact.eu/article/50/>
 5. OWASP GenAI Security Project, OWASP Top 10 for Agentic Applications for 2026, 9 December 2025. <https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/>
+6. OWASP MCP Top 10, 2025. <https://owasp.org/www-project-mcp-top-10/> · [Data on GitHub](https://github.com/OWASP/www-project-mcp-top-10) at commit [165fe0f](https://github.com/OWASP/www-project-mcp-top-10/commit/165fe0f78ef104459237b4a8e0f6e78db9b02391)
+7. MITRE ATLAS, release v2026.11. <https://atlas.mitre.org/> · [Data on GitHub](https://github.com/mitre-atlas/atlas-data/tree/v2026.11) at commit [1d789c0](https://github.com/mitre-atlas/atlas-data/commit/1d789c03d4a76db50bad63c0cd7a1a7e79e23e0e)
 
 ---
 
