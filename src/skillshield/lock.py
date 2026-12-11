@@ -244,8 +244,14 @@ def diff_lock_domains(previous: dict | None, current: dict) -> dict[str, dict[st
         curr_entry = (
             curr_skills.get(skill_key) if isinstance(curr_skills.get(skill_key), dict) else {}
         )
-        old_domains = {d for d in (prev_entry.get("domains") or []) if isinstance(d, str)}
-        new_domains = {d for d in (curr_entry.get("domains") or []) if isinstance(d, str)}
+        raw_old = prev_entry.get("domains")
+        raw_new = curr_entry.get("domains")
+        old_domains = (
+            {d for d in raw_old if isinstance(d, str)} if isinstance(raw_old, list) else set()
+        )
+        new_domains = (
+            {d for d in raw_new if isinstance(d, str)} if isinstance(raw_new, list) else set()
+        )
         added = sorted(new_domains - old_domains)
         removed = sorted(old_domains - new_domains)
         if added or removed:

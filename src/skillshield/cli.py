@@ -655,15 +655,20 @@ def cmd_lock(args) -> int:
     except (LockError, OSError) as exc:
         print(f"Error: {exc}")
         return 2
+    from skillshield.rules import _escape_control_characters as shown
+
     if args.folder:
-        print(f"Locked the folder {args.target} in {lock_file}")
+        print(f"Locked the folder {shown(args.target)} in {lock_file}")
     else:
         print(f"Locked {len(skills)} skill(s) in {lock_file}")
     for skill_key, diff in domain_changes.items():
+        safe_skill = shown(skill_key)
         if diff["added"]:
-            print(f"  {skill_key}: domains added: {', '.join(diff['added'])}")
+            added = ", ".join(shown(d) for d in diff["added"])
+            print(f"  {safe_skill}: domains added: {added}")
         if diff["removed"]:
-            print(f"  {skill_key}: domains removed: {', '.join(diff['removed'])}")
+            removed = ", ".join(shown(d) for d in diff["removed"])
+            print(f"  {safe_skill}: domains removed: {removed}")
     return 0
 
 

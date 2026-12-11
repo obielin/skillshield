@@ -8638,7 +8638,8 @@ RULE_IDN_OR_MIXED_SCRIPT_DOMAIN = Rule(
     severity=Severity.LOW,
     description=(
         "The skill references a URL with a punycode host (xn--) or a host that mixes "
-        "Unicode scripts, which can be used to disguise a lookalike external domain."
+        "Unicode scripts, a homograph impersonation technique documented in Unicode "
+        "Technical Report #36 and OWASP ASI02 to disguise lookalike external domains."
     ),
     remediation=(
         "Inspect every external domain referenced by the skill and replace disguised or "
@@ -8661,8 +8662,8 @@ RULE_BRAND_LOOKALIKE_DOMAIN = Rule(
     severity=Severity.MEDIUM,
     description=(
         "The skill references a host that contains a well-known developer or cloud brand "
-        "name outside that brand's official domains, a common phishing and supply-chain "
-        "impersonation pattern."
+        "name outside that brand's official domains, a supply-chain impersonation pattern "
+        "seen in ClawHavoc advisories and tracked under OWASP ASI04."
     ),
     remediation=(
         "Use the brand's official domain (such as github.com, pypi.org, or npmjs.com) "

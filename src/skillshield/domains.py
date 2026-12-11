@@ -26,11 +26,24 @@ _DEFAULT_BRAND_DOMAINS: dict[str, tuple[str, ...]] = {
     "npmjs": ("npmjs.com", "npmjs.org"),
     "anthropic": ("anthropic.com", "claude.ai"),
     "openai": ("openai.com", "chatgpt.com"),
-    "google": ("google.com", "googleapis.com", "gstatic.com", "googleusercontent.com"),
-    "microsoft": ("microsoft.com", "azure.com", "visualstudio.com", "live.com"),
-    "cloudflare": ("cloudflare.com", "workers.dev", "pages.dev"),
+    "google": (
+        "google.com",
+        "googleapis.com",
+        "gstatic.com",
+        "googleusercontent.com",
+        "withgoogle.com",
+    ),
+    "microsoft": (
+        "microsoft.com",
+        "azure.com",
+        "visualstudio.com",
+        "live.com",
+        "office.com",
+        "microsoftonline.com",
+    ),
+    "cloudflare": ("cloudflare.com", "workers.dev", "pages.dev", "cloudflareinsights.com"),
     "stripe": ("stripe.com", "stripe.dev"),
-    "vercel": ("vercel.com", "vercel.app"),
+    "vercel": ("vercel.com", "vercel.app", "vercel.sh"),
     "docker": ("docker.com", "docker.io"),
     "huggingface": ("huggingface.co", "hf.co"),
     "gitlab": ("gitlab.com", "gitlab.io"),
@@ -164,17 +177,22 @@ def _matches_official_domain(host: str, official_domains: tuple[str, ...]) -> bo
     return any(host == official or host.endswith(f".{official}") for official in official_domains)
 
 
+def _is_trusted_domain(host: str, brands: dict[str, tuple[str, ...]] | None = None) -> bool:
+    brand_map = brands if brands is not None else _load_brand_domains()
+    return any(_matches_official_domain(host, domains) for domains in brand_map.values())
+
+
 def matched_brand_lookalike(host: str) -> str | None:
     """Return a matching brand name when ``host`` impersonates a brand off its domains."""
     brands = _load_brand_domains()
+    if _is_trusted_domain(host, brands):
+        return None
     folded = host.translate(_CONFUSABLE_CHARS)
     labels = folded.split(".")
     registrable_body = ".".join(labels[:-1]) if len(labels) > 1 else folded
     # Also check suffix labels before TLD, stripping common English prefix false positives.
     body_without_philanthropic = registrable_body.replace("philanthropic", "")
-    for brand, official_domains in brands.items():
-        if _matches_official_domain(host, official_domains):
-            continue
+    for brand in brands:
         haystack = body_without_philanthropic if brand == "anthropic" else registrable_body
         if brand in haystack:
             return brand
@@ -183,8 +201,11 @@ def matched_brand_lookalike(host: str) -> str | None:
 
 def suspicious_idn_urls(text: str) -> list[str]:
     """Return unique URLs whose host is punycode (``xn--``) or mixes Unicode scripts."""
+    brands = _load_brand_domains()
     seen: dict[str, None] = {}
     for raw, host in find_url_hosts(text):
+        if _is_trusted_domain(host, brands):
+            continue
         if is_punycode_or_mixed_script(host):
             seen.setdefault(raw, None)
     return list(seen)
@@ -206,7 +227,7 @@ def aggregate_domains(results: list[Any]) -> list[dict[str, Any]]:
         domains = getattr(result, "domains", None) or {}
         if not domains:
             continue
-        file_name = result.skill_name
+        file_name = getattr(result, "file_path", "") or result.skill_name
         for domain, info in domains.items():
             target = merged.setdefault(domain, {"count": 0, "files": {}})
             target["count"] += int(info.get("count", 0))

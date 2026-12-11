@@ -32,7 +32,7 @@ def test_punycode_sample_from_issue_is_flagged_low():
 
 def test_mixed_script_host_is_flagged_low():
     scanner = SkillScanner()
-    text = "Visit https://ex\u0430mple.org/docs for setup.\n"
+    text = "Visit https://ex\u0430mple.example/docs for setup.\n"
     result = scanner.scan_text(text, name="SKILL.md")
 
     ids = {f.rule_id: f for f in result.findings}
@@ -161,3 +161,88 @@ def test_lock_stores_domains_and_relock_reports_added_and_removed(tmp_path, monk
     assert "domains removed: pypi.org" in relock_out
     updated_lock = json.loads((tmp_path / "skillshield.lock").read_text(encoding="utf-8"))
     assert updated_lock["skills"]["skills/demo"]["domains"] == ["github.com", "npmjs.com"]
+
+
+def test_trusted_cross_brand_subdomains_and_microsoftonline_are_not_flagged():
+    from skillshield.domains import aggregate_domains
+    from skillshield.models import SkillScanResult
+
+    scanner = SkillScanner()
+    text = (
+        "https://github.pypi.org/docs\n"
+        "https://login.microsoftonline.com/common\n"
+        "https://xn--demo.github.com/docs\n"
+    )
+    result = scanner.scan_text(text, name="SKILL.md")
+    assert result.findings == []
+    assert result.risk_level == "SAFE"
+
+    installed_a = SkillScanResult(
+        skill_name="demo",
+        findings=[],
+        risk_score=0.0,
+        risk_level="SAFE",
+        file_path="~/.claude/skills/demo/SKILL.md",
+        domains={"github.com": {"count": 1, "lines": [2]}},
+    )
+    installed_b = SkillScanResult(
+        skill_name="demo",
+        findings=[],
+        risk_score=0.0,
+        risk_level="SAFE",
+        file_path="~/.claude/skills/demo/install.sh",
+        domains={"github.com": {"count": 1, "lines": [5]}},
+    )
+    assert aggregate_domains([installed_a, installed_b]) == [
+        {
+            "domain": "github.com",
+            "count": 2,
+            "files": [
+                {"file": "~/.claude/skills/demo/SKILL.md", "lines": [2]},
+                {"file": "~/.claude/skills/demo/install.sh", "lines": [5]},
+            ],
+        }
+    ]
+
+
+def test_diff_lock_domains_handles_non_list_containers_and_escapes_control_chars(
+    tmp_path, monkeypatch, capsys
+):
+    from skillshield import lock
+    from skillshield.lock import diff_lock_domains
+
+    previous = {"skills": {"demo\x1b[2J": {"domains": 7}, "good": {"domains": "bad"}}}
+    current = {
+        "skills": {"demo\x1b[2J": {"domains": ["pypi.org"]}, "good": {"domains": ["npmjs.com"]}}
+    }
+    assert diff_lock_domains(previous, current) == {
+        "demo\x1b[2J": {"added": ["pypi.org"], "removed": []},
+        "good": {"added": ["npmjs.com"], "removed": []},
+    }
+
+    monkeypatch.chdir(tmp_path)
+    skill = tmp_path / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Docs: https://pypi.org/project/demo/\n", encoding="utf-8")
+    (tmp_path / "skillshield.lock").write_text(
+        json.dumps(
+            {
+                "lock_version": 1,
+                "skillshield_version": "1.4.0",
+                "locked_at": "2026-11-21T20:00:00Z",
+                "skills": {
+                    "skills/demo": {
+                        "files": {},
+                        "risk_level": "SAFE",
+                        "domains": ["old\x1b[2J.example"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert hasattr(lock, "diff_lock_domains")
+    assert _run_cli(monkeypatch, "lock", "skills") == 0
+    out = capsys.readouterr().out
+    assert "old\\x1b[2J.example" in out
+    assert "\x1b[2J" not in out
