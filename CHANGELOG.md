@@ -6,6 +6,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- A Docker image, `ghcr.io/obielin/skillshield`, published with each release for Intel and Arm. It runs as a user without root rights, needs no network access, and has a signed build record. Pull requests that change it build the image and check it flags a bad skill.
+
+
 - AGENTS.md sums up the repository's rules for AI coding agents and the people directing them: the checks to run, safe test samples, the performance budget, the changelog line, and what a new rule or a closed detection gap has to update.
 
 

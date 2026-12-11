@@ -1,5 +1,8 @@
 # Running SkillShield in CI
 
+The GitHub Action, GitHub code scanning, the Docker image, a pre-commit hook, and other CI systems.
+
+
 The GitHub Action, GitHub code scanning, a pre-commit hook, and other CI systems.
 
 
@@ -68,6 +71,18 @@ jobs:
 ```
 
 The `if:` line uploads the report even when the scan step fails because of findings, and skips the upload when the scan stopped before writing a report. Findings then show under **Security > Code scanning alerts**, linked to the file and line.
+
+## Docker
+
+Each release is also published as a container image, for Intel and Arm, so SkillShield runs where Python isn't installed. Mount the folder to scan at `/scan`:
+
+```bash
+docker run --rm -v "$PWD:/scan" ghcr.io/obielin/skillshield scan .
+docker run --rm -v "$PWD:/scan" ghcr.io/obielin/skillshield scan skills --format sarif > skillshield.sarif
+```
+
+Every scan option works the same way. Commands that write a file into the folder, such as `lock` and `accept`, need your own user: add `--user "$(id -u):$(id -g)"` after `--rm`. Use a version tag such as `ghcr.io/obielin/skillshield:1.5.0` for repeatable builds; `latest` follows the newest release. The image runs as a user without root rights, needs no network access, and carries a signed record of the release it was built from, which `gh attestation verify oci://ghcr.io/obielin/skillshield:1.5.0 --repo obielin/skillshield` checks.
+
 
 ## Pre-commit
 

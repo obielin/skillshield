@@ -1,0 +1,7 @@
+# Only the package source goes into the image.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+src/**/__pycache__
