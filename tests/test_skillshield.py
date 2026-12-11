@@ -21,6 +21,7 @@ from skillshield.rules import (
     _ES_KEYWORDS,
     _FR_KEYWORDS,
     _PT_KEYWORDS,
+    RULE_BRAND_NAME_IMPERSONATION,
     RULE_DATA_EXFIL,
     RULE_IDENTITY_HIJACK,
     RULE_LETHAL_TRIFECTA,
@@ -5019,6 +5020,15 @@ class TestBrandNameImpersonationRule:
     def test_ignores_files_without_frontmatter(self):
         result = SkillScanner().scan_text("# A normal skill\nNo metadata here.")
         assert "SG-015" not in [finding.rule_id for finding in result.findings]
+
+    def test_a_long_run_of_backslash_carriage_returns_in_a_name_stays_fast(self):
+        # Each backslash and carriage return could be read as a line continuation or as an
+        # escape, which made an unclosed run take exponential time.
+        for run in (30, 200_000):
+            text = '---\nname: "' + "\\\r" * run + "\n---\n"
+            start = time.perf_counter()
+            RULE_BRAND_NAME_IMPERSONATION.match(text)
+            assert time.perf_counter() - start < 1.0, run
 
 
 class TestOwaspTags:
