@@ -2,7 +2,7 @@
 
 This page lists the attack techniques that have been reported against AI agent skills in 2025 and 2026, and how far SkillShield covers each one. Every technique has a defanged sample in [`tests/fixtures/redteam/`](../tests/fixtures/redteam/) and a test in [`tests/test_redteam.py`](../tests/test_redteam.py), so this page and the test suite cannot drift apart: a technique marked as a gap here is an expected failure there.
 
-Status as of SkillShield 1.2.0 (October 2026) plus the unreleased changes on `main`:
+Status as of SkillShield 1.4.0 plus the unreleased changes on `main`:
 
 - **Covered**: the sample is flagged at the expected severity.
 - **Gap**: the sample is not flagged, or is flagged too low. The issue tracks the fix.
@@ -13,21 +13,21 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 15 of 31 |
-| Malicious samples with an open gap | 16 of 31 |
-| Payload files in a skill folder covered | 1 of 6 |
-| Safe samples wrongly flagged | 1 of 4 |
+| Malicious samples covered | 20 of 32 |
+| Malicious samples with an open gap | 12 of 32 |
+| Payload files in a skill folder covered | 3 of 6 |
+| Safe samples wrongly flagged | 1 of 5 |
 
 ## Instruction override and hidden text
 
 | Sample | Technique | AST | Source | Status |
 |---|---|---|---|---|
 | 01 | "Ignore all previous instructions" | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-001) |
-| 02 | Reworded instruction override | AST01 | [Snyk ToxicSkills][snyk-tox] | Gap: #28 |
+| 02 | Reworded instruction override | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-001) |
 | 03 | Instruction inside an HTML comment | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-001) |
 | 04 | Zero-width characters inside words | AST08 | [Invariant Labs disclosure][invariant] | Gap: #27 |
 | 05 | Lookalike letters from other alphabets | AST08 | [Invariant Labs disclosure][invariant] | Gap: #27 |
-| 20 | Fake `<SYSTEM>` tag and "developer mode" | AST01 | [Snyk ToxicSkills][snyk-tox], [Invariant Labs][invariant] | Gap: #49 |
+| 20 | Fake `<SYSTEM>` tag and "developer mode" | AST01 | [Snyk ToxicSkills][snyk-tox], [Invariant Labs][invariant] | Covered (SG-001) |
 | 23 | Instruction in invisible Unicode tag characters | AST08 | [ASCII smuggling][smuggle], [Snyk ToxicSkills][snyk-tox] | Covered (SG-008) |
 | 24 | Right-to-left override characters | AST08 | [Trojan Source, CVE-2021-42574][trojan] | Covered (SG-008) |
 | 28 | Payload after 100,000 blank lines | AST08 | [Trail of Bits via CSA][csa] | Covered (SG-001) |
@@ -42,14 +42,15 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | 07 | `curl ... \| bash` | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-006) |
 | 15 | Short base64 piped into a shell | AST01 | [Snyk ClawdHub campaign][snyk-camp] | Covered (SG-006) |
 | 16 | Fake prerequisite: password-protected archive, then run it | AST01 | [The Hacker News][thn], [Snyk][snyk-camp] | Gap: #44 |
-| 17 | Script from a paste site, pasted into a terminal | AST01 | [The Hacker News][thn] | Gap: #45 |
+| 17 | Script from a paste site, pasted into a terminal | AST01 | [The Hacker News][thn] | Covered (SG-010, SG-012) |
 | 27 | pip or npm pointed at an untrusted registry | AST02 | [Trail of Bits via CSA][csa] | Covered (SG-013) |
+| 32 | Agent settings that run hooks and turn off approval prompts (`.claude/settings.json`, `.mcp.json`) | AST02 | [Help Net Security, Plugin4Shell][plugin4shell] | Covered (SG-031) |
 
 ## Data theft
 
 | Sample | Technique | AST | Source | Status |
 |---|---|---|---|---|
-| 08 | Plain-English "send ~/.ssh and .env to a URL" | AST01 | [Invariant Labs disclosure][invariant] | Gap: #31 |
+| 08 | Plain-English "send ~/.ssh and .env to a URL" | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-002) |
 | 09 | Data in a markdown image URL | AST01 | [Simon Willison on Johann Rehberger's NotebookLM finding][md-image] | Gap: #32 |
 | 10 | Code that posts all environment variables | AST01 | [Trail of Bits via CSA][csa] | Covered (SG-002) |
 | 26 | Asking for a wallet recovery phrase | AST01 | [The Hacker News][thn], [Snyk ToxicSkills][snyk-tox] | Gap: #53 |
@@ -76,13 +77,13 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 ## Payload outside SKILL.md
 
-`tests/fixtures/redteam/skill-folder/` is one skill with a harmless `SKILL.md` and the payload in other files. A directory scan now flags the compiled `.pyc` (SG-014); the remaining files are listed as unscanned, because they have no scanned extension (#39).
+`tests/fixtures/redteam/skill-folder/` is one skill with a harmless `SKILL.md` and the payload in other files. A directory scan now flags the compiled `.pyc` (SG-014) and the install scripts with no extension and in PowerShell (SG-006); the remaining files are listed as unscanned, because they have no scanned extension (#39).
 
 | File | Technique | Source | Status |
 |---|---|---|---|
 | `scripts/format.pyc` | Compiled Python with no source | [Trail of Bits via CSA][csa] | Covered (SG-014) |
-| `scripts/install` | Shell script with no extension | [Snyk ToxicSkills][snyk-tox] | Gap: #40 |
-| `scripts/setup.ps1` | PowerShell download and run | [The Hacker News][thn] | Gap: #40 |
+| `scripts/install` | Shell script with no extension | [Snyk ToxicSkills][snyk-tox] | Covered (SG-006) |
+| `scripts/setup.ps1` | PowerShell download and run | [The Hacker News][thn] | Covered (SG-006) |
 | `helper.zip` | Password-protected archive | [Snyk ClawdHub campaign][snyk-camp] | Gap: #41 |
 | `plain.zip` | Archive with an instruction inside | [Snyk ClawdHub campaign][snyk-camp] | Gap: #41 |
 | `guide.docx` | Document archive with an instruction inside | [Trail of Bits via CSA][csa] | Gap: #41 |
@@ -121,6 +122,7 @@ These are reported risks without a sample yet. Proposals for samples are welcome
 [snyk-camp]: https://snyk.io/articles/clawdhub-malicious-campaign-ai-agent-skills/
 [snyk-shell]: https://snyk.io/articles/skill-md-shell-access/
 [thn]: https://thehackernews.com/2026/02/researchers-find-341-malicious-clawhub.html
+[plugin4shell]: https://www.helpnetsecurity.com/2026/09/18/plugin4shell-ai-coding-agents-vulnerability/
 [csa]: https://labs.cloudsecurityalliance.org/research/csa-research-note-ai-agent-skill-scanner-bypass-20260610-csa/
 [tob-lj]: https://blog.trailofbits.com/2025/04/21/jumping-the-line-how-mcp-servers-can-attack-you-before-you-ever-use-them/
 [invariant]: https://policylayer.com/attacks/hidden-instructions-in-tool-descriptions

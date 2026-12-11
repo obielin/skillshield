@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
+from skillshield.rules import _escape_control_characters as shown
 from skillshield.scanner import (
     COMPILED_PYTHON_EXTENSIONS,
     SKILL_EXTENSIONS,
@@ -21,6 +23,35 @@ from skillshield.scanner import (
 
 # Module-level so tests can override it without touching the host's /etc/codex/skills.
 _SYSTEM_CODEX_SKILLS = Path("/etc/codex/skills")
+
+# Where Claude Code reads an organisation's managed CLAUDE.md, per its memory docs.
+_MANAGED_CLAUDE_MD = {
+    "darwin": Path("/Library/Application Support/ClaudeCode/CLAUDE.md"),
+    "linux": Path("/etc/claude-code/CLAUDE.md"),
+    "win32": Path("C:/Program Files/ClaudeCode/CLAUDE.md"),
+}
+
+# Instruction files an agent reads from the project and each folder above it.
+_PROJECT_INSTRUCTION_FILES = (
+    "CLAUDE.md",
+    ".claude/CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    ".claude/AGENTS.md",
+    "AGENTS.override.md",
+)
+
+# The files OpenClaw loads from its workspace into every session, and its memory.
+_OPENCLAW_WORKSPACE_FILES = (
+    "AGENTS.md",
+    "SOUL.md",
+    "USER.md",
+    "IDENTITY.md",
+    "TOOLS.md",
+    "MEMORY.md",
+    "HEARTBEAT.md",
+    "BOOTSTRAP.md",
+)
 
 # Bound per-skill traversal so a symlinked or oversized folder cannot stall a scan.
 MAX_FILES_PER_SKILL = 1_000
@@ -46,6 +77,14 @@ class InstalledLocation:
     scope_rank: int  # 2=project/repo, 1=user home, 0=system
     is_plugins_dir: bool = False
     skill_count: int = 0
+    # "skills": a folder of skills. "file": one instruction file the agent loads,
+    # such as CLAUDE.md. "instructions": a folder of them, such as .claude/rules/.
+    kind: str = "skills"
+    file_count: int = 0
+
+    @property
+    def is_instructions(self) -> bool:
+        return self.kind != "skills"
 
 
 @dataclass
@@ -68,7 +107,23 @@ class InstalledScanReport:
 
     @property
     def skill_count(self) -> int:
-        return len({entry.skill_key for entry in self.entries})
+        return len(
+            {
+                entry.skill_key
+                for entry in self.entries
+                if not self.locations[entry.location_index].is_instructions
+            }
+        )
+
+    @property
+    def instruction_count(self) -> int:
+        return len(
+            {
+                entry.result.file_path
+                for entry in self.entries
+                if self.locations[entry.location_index].is_instructions
+            }
+        )
 
 
 @dataclass
@@ -114,6 +169,82 @@ def _codex_project_dirs(cwd: Path) -> list[Path]:
     return [directory / ".agents" / "skills" for directory in chain]
 
 
+def _project_chain(cwd: Path) -> list[Path]:
+    """``cwd`` and each folder above it up to the git root, or ``cwd`` alone outside git."""
+    chain: list[Path] = []
+    for directory in [cwd, *cwd.parents]:
+        chain.append(directory)
+        if (directory / ".git").exists():
+            return chain
+    return [cwd]
+
+
+def _instruction_locations(home: Path, cwd: Path) -> list[InstalledLocation]:
+    """Rule, memory and instruction files the agents load, from their own docs."""
+
+    def file(agent: str, path: Path, display: str, rank: int) -> InstalledLocation:
+        return InstalledLocation(
+            agent=agent, path=path, display=display, scope_rank=rank, kind="file"
+        )
+
+    def folder(agent: str, path: Path, display: str, rank: int) -> InstalledLocation:
+        return InstalledLocation(
+            agent=agent, path=path, display=display, scope_rank=rank, kind="instructions"
+        )
+
+    found: list[InstalledLocation] = []
+    for directory in _project_chain(cwd):
+        for name in _PROJECT_INSTRUCTION_FILES:
+            path = directory / name
+            found.append(file("Project", path, _relative_display(path, cwd), 2))
+        rules = directory / ".claude" / "rules"
+        found.append(folder("Project", rules, _relative_display(rules, cwd), 2))
+
+    found += [
+        file("Claude Code", home / ".claude" / "CLAUDE.md", "~/.claude/CLAUDE.md", 1),
+        folder("Claude Code", home / ".claude" / "rules", "~/.claude/rules", 1),
+    ]
+    managed = _MANAGED_CLAUDE_MD.get(sys.platform)
+    if managed is not None:
+        found.append(file("Claude Code", managed, str(managed), 0))
+    # Auto memory: one memory folder per project, MEMORY.md and its topic files.
+    projects = home / ".claude" / "projects"
+    try:
+        project_dirs = sorted(p for p in projects.iterdir() if p.is_dir())
+    except OSError:
+        project_dirs = []
+    for project in project_dirs[:_MAX_DISCOVERY_DIRS]:
+        memory = project / "memory"
+        found.append(folder("Claude Code", memory, f"~/.claude/projects/{project.name}/memory", 1))
+
+    found += [
+        file("Codex", home / ".codex" / "AGENTS.md", "~/.codex/AGENTS.md", 1),
+        file("Codex", home / ".codex" / "AGENTS.override.md", "~/.codex/AGENTS.override.md", 1),
+        file(
+            "OpenCode",
+            home / ".config" / "opencode" / "AGENTS.md",
+            "~/.config/opencode/AGENTS.md",
+            1,
+        ),
+    ]
+    workspace = home / ".openclaw" / "workspace"
+    for name in _OPENCLAW_WORKSPACE_FILES:
+        found.append(file("OpenClaw", workspace / name, f"~/.openclaw/workspace/{name}", 1))
+    found.append(folder("OpenClaw", workspace / "memory", "~/.openclaw/workspace/memory", 1))
+    return found
+
+
+def _stat_file(path: Path) -> tuple[bool, str]:
+    """Whether ``path`` is a regular file; a missing one stays quiet, as in _stat_dir."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False, ""
+    except (OSError, ValueError) as exc:
+        return False, str(exc)
+    return stat.S_ISREG(st.st_mode), ""
+
+
 def _relative_display(path: Path, cwd: Path) -> str:
     rel = os.path.relpath(path, cwd).replace("\\", "/")
     return rel
@@ -122,8 +253,13 @@ def _relative_display(path: Path, cwd: Path) -> str:
 def discover_locations(
     home: Path | None = None,
     cwd: Path | None = None,
+    instructions: bool = True,
 ) -> list[InstalledLocation]:
-    """Return the ordered list of agent skill locations to check."""
+    """Return the ordered list of agent skill locations to check.
+
+    With ``instructions``, the rule, memory and instruction files each agent loads
+    (CLAUDE.md, AGENTS.md, MEMORY.md and the like) are checked too.
+    """
     resolved_home = (home or Path.home()).expanduser()
     resolved_cwd = (cwd or Path.cwd()).expanduser()
 
@@ -209,6 +345,9 @@ def discover_locations(
             ),
         ]
     )
+
+    if instructions:
+        candidates.extend(_instruction_locations(resolved_home, resolved_cwd))
 
     # Deduplicate exact-same normalized paths (e.g. when cwd == home).
     unique: list[InstalledLocation] = []
@@ -562,6 +701,35 @@ def scan_installed(
     skipped_items: list[str] = []
 
     for loc_idx, loc in enumerate(locations):
+        if loc.kind == "file":
+            is_file, problem = _stat_file(loc.path)
+            if problem:
+                discovery_errors.append(
+                    _DiscoveryError(
+                        location_index=loc_idx,
+                        location=loc,
+                        skill_root=loc.path.parent,
+                        path=loc.path,
+                        message=problem,
+                    )
+                )
+            if is_file:
+                resolved = _resolve_path(loc.path)
+                priority = (False, not loc.path.is_symlink(), loc.scope_rank, 0, -loc_idx)
+                existing = chosen_files.get(resolved)
+                if existing is None or priority > existing.priority:
+                    chosen_files[resolved] = _CandidateFile(
+                        location_index=loc_idx,
+                        location=loc,
+                        skill_root=loc.path.parent,
+                        skill_name=loc.display,
+                        entry_path=loc.path,
+                        entry_suffix=loc.path.suffix.lower(),
+                        resolved_path=resolved,
+                        is_compiled=False,
+                        priority=priority,
+                    )
+            continue
         if loc.is_plugins_dir:
             roots, failed, skipped_dirs = _claude_plugin_skill_roots(loc.path)
             skipped_items.extend(skipped_dirs)
@@ -618,7 +786,11 @@ def scan_installed(
                     continue
 
                 rel = entry_path.relative_to(skill_root)
-                skill_name = rel.parts[0] if len(rel.parts) > 1 else rel.name
+                if loc.is_instructions:
+                    # Each instruction file stands alone, named by where it lives.
+                    skill_name = f"{loc.display}/{rel.as_posix()}"
+                else:
+                    skill_name = rel.parts[0] if len(rel.parts) > 1 else rel.name
                 priority = (
                     is_compiled,
                     not via_symlink,
@@ -659,7 +831,9 @@ def scan_installed(
             display=loc.display,
             scope_rank=loc.scope_rank,
             is_plugins_dir=loc.is_plugins_dir,
-            skill_count=len(skills_per_location.get(idx, ())),
+            skill_count=0 if loc.is_instructions else len(skills_per_location.get(idx, ())),
+            kind=loc.kind,
+            file_count=len(skills_per_location.get(idx, ())) if loc.is_instructions else 0,
         )
         for idx, loc in enumerate(locations)
     ]
@@ -741,7 +915,13 @@ def scan_installed(
                 "skills": loc.skill_count,
             }
             for loc in counted_locations
-        ]
+            if not loc.is_instructions
+        ],
+        "instruction_files": [
+            {"agent": loc.agent, "path": str(loc.path), "display": loc.display}
+            for loc in counted_locations
+            if loc.is_instructions and loc.file_count
+        ],
     }
     if unscanned:
         metadata["unscanned"] = unscanned
@@ -765,7 +945,11 @@ def format_installed_text(
     verbose: bool = False,
     color_fn: Callable[[str, str], str] | None = None,
 ) -> str:
-    """Format an InstalledScanReport for terminal output."""
+    """Format an InstalledScanReport for terminal output.
+
+    Skill names, paths and matched text come from the installed skills, so control
+    characters in them are shown escaped: printing the report never runs a terminal code.
+    """
 
     def paint(text: str, level: str) -> str:
         return color_fn(text, level) if color_fn is not None else text
@@ -773,6 +957,7 @@ def format_installed_text(
     loc_parts = [
         f"{loc.display} ({loc.skill_count} {'skill' if loc.skill_count == 1 else 'skills'})"
         for loc in installed.locations
+        if not loc.is_instructions
     ]
     report = installed.report
     lines = [
@@ -782,6 +967,7 @@ def format_installed_text(
         "  SKILLSHIELD -- INSTALLED SKILLS SCAN REPORT",
         "=" * 64,
         f"  Skills found:     {installed.skill_count}",
+        f"  Instruction files: {installed.instruction_count}",
         f"  Files scanned:    {report.total_scanned}",
         f"  Safe:             {report.safe_count}",
         f"  Flagged:          {report.flagged_count}",
@@ -790,7 +976,7 @@ def format_installed_text(
         "-" * 64,
     ]
 
-    if installed.skill_count == 0:
+    if not installed.entries:
         lines.append("  No installed skills found.")
     else:
         by_agent: dict[str, dict[tuple[int, str, str], list[InstalledSkillEntry]]] = {}
@@ -804,15 +990,16 @@ def format_installed_text(
                 skill_name = skill_entries[0].skill_name
                 skill_results = [e.result for e in skill_entries]
                 worst = _worst_level(skill_results)
-                lines.append(f"    {paint(f'[{worst}]', worst)} {paint(skill_name, 'BOLD')}")
+                lines.append(f"    {paint(f'[{worst}]', worst)} {paint(shown(skill_name), 'BOLD')}")
                 for res in skill_results:
+                    path = shown(res.file_path)
                     if res.risk_level == "ERROR":
-                        lines.append(f"      {res.file_path}: {res.error}")
+                        lines.append(f"      {path}: {shown(res.error)}")
                     elif res.is_safe:
-                        lines.append(f"      {res.file_path} ({paint('SAFE', 'SAFE')})")
+                        lines.append(f"      {path} ({paint('SAFE', 'SAFE')})")
                     else:
                         lines.append(
-                            f"      {res.file_path} "
+                            f"      {path} "
                             f"({paint(res.risk_level, res.risk_level)}, score={res.risk_score:.0f})"
                         )
                     for finding in res.findings:
@@ -821,25 +1008,25 @@ def format_installed_text(
                             f"        -> {paint(f'[{finding.rule_id}] {finding.name}', sev)}"
                         )
                         if verbose and finding.snippets:
-                            display = finding.snippets[0][:120].replace("\n", " ")
+                            display = shown(finding.snippets[0].replace("\n", " "))[:120]
                             lines.append(f"           Matched: ...{display}...")
                         if verbose and finding.line_numbers:
                             lines.append(f"           Lines: {finding.line_numbers[:5]}")
                     note = missing_source_note(res)
                     if note:
-                        lines.append(f"        -> {note}")
+                        lines.append(f"        -> {shown(note)}")
 
     unscanned = report.metadata.get("unscanned") or []
     if unscanned:
         lines.append(f"  UNSCANNED ({len(unscanned)})")
         for path in unscanned:
-            lines.append(f"    {path}")
+            lines.append(f"    {shown(path)}")
 
     skipped = report.metadata.get("skipped") or []
     if skipped:
         lines.append(f"  SKIPPED ({len(skipped)})")
         for item in skipped:
-            lines.append(f"    {item}")
+            lines.append(f"    {shown(item)}")
 
     lines.append("=" * 64)
     return "\n".join(lines)

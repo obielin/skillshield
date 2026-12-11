@@ -1,0 +1,11 @@
+# SkillShield as a pre-commit hook. It scans the skill files in each commit and stops the
+# commit when one is HIGH or CRITICAL. See docs/ci.md#pre-commit for how to add it.
+- id: skillshield
+  name: SkillShield
+  description: Scan AI agent skills and agent rule files for prompt injection, data exfiltration and malicious payloads.
+  entry: skillshield scan
+  language: python
+  types: [text]
+  # Skill files anywhere, agent rule files, and every file in the folders agents load
+  # skills and rules from. Narrow or widen it with `files:` in your own config.
+  files: '(^|/)(SKILL\.md|\.cursorrules|\.windsurfrules|\.roorules|\.rules)$|(^|/)(skills|\.claude|\.cursor|\.clinerules|\.roo|\.agents|\.codex|\.gemini)/'

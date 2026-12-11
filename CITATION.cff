@@ -7,7 +7,7 @@ authors:
     given-names: Linda
 version: 1.4.0
 license: MIT
-repository-code: "https://github.com/obielin/skillshield"
+repository-code: "https://github.com/skillshield-hq/skillshield"
 url: "https://pypi.org/project/skillshield/"
 keywords:
   - ai-security
