@@ -15,6 +15,6 @@ jobs:
       # Fails a pull request that adds a dependency with a known vulnerability of moderate
       # severity or above. SkillShield has no runtime dependencies, so this guards the
       # development tools and the GitHub Actions the workflows use.
-      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
