@@ -120,8 +120,12 @@ def lock_skill(skill: Path, scanner: SkillScanner, exclude: tuple[int, int] | No
     return {"files": dict(sorted(files.items())), "risk_level": highest_level(results)}
 
 
-def build_lock(skills: list[Path], lock_file: Path) -> dict:
-    """The lock for the given skills, with paths relative to the lock file."""
+def build_lock(skills: list[Path], lock_file: Path, folders: frozenset[Path] = frozenset()) -> dict:
+    """The lock for the given skills, with paths relative to the lock file.
+
+    A path in folders was locked with --folder: it is one unit whether or not it
+    holds a SKILL.md, and its entry says so, so verify treats it the same way.
+    """
     scanner = SkillScanner()
     lock_dir = Path(os.path.abspath(lock_file)).parent
     try:
@@ -138,6 +142,8 @@ def build_lock(skills: list[Path], lock_file: Path) -> dict:
         except ValueError as exc:  # Windows: the skill and the lock file are on different drives
             raise LockError(f"{skill} and {lock_file} must be on the same drive") from exc
         entries[key] = lock_skill(skill, scanner, exclude)
+        if skill in folders:
+            entries[key]["folder"] = True
     return {
         "lock_version": LOCK_VERSION,
         "skillshield_version": __version__,
@@ -153,6 +159,8 @@ def _is_skill_entry(entry: object) -> bool:
         and all(isinstance(value, str) for value in entry["files"].values())
         and not any("\0" in name for name in entry["files"])
         and isinstance(entry.get("risk_level"), str)
+        # type() and not isinstance(), because JSON 1 is not a folder mark.
+        and type(entry.get("folder", False)) is bool
     )
 
 
@@ -322,11 +330,20 @@ def verify(target: Path, lock_file: Path) -> dict:
         key: entry for key, entry in locked["skills"].items() if _is_within(paths[key], root)
     }
     skills = find_skills(Path(root)) if os.path.isdir(root) else []
+    # A folder locked with --folder is one unit: it is hashed again as a whole, and
+    # a SKILL.md inside it is part of it, not a new skill.
+    folders = [
+        Path(paths[key])
+        for key, entry in in_target.items()
+        if entry.get("folder") and os.path.isdir(paths[key])
+    ]
+    skills = [s for s in skills if not any(_is_within(str(s), str(f)) for f in folders)]
+    skills = sorted(set(skills) | set(folders))
     if not skills and not in_target:
         if not target.exists():
             raise LockError(f"{target} not found")
         raise LockError(f"no skills found in {target}, and {lock_file} has none under it")
-    current = build_lock(skills, lock_file)
+    current = build_lock(skills, lock_file, frozenset(folders))
     report = compare_locks({"skills": in_target}, current)
     report["skillshield_version"] = {
         "current": __version__,

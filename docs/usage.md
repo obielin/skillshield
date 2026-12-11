@@ -15,6 +15,7 @@ skillshield accept docs/ --reason "..."    # accept the findings in docs/ after 
 skillshield rules                          # list all rules
 skillshield lock ./skills/                 # record a hash of every file in each skill
 skillshield verify ./skills/               # report what changed since the lock
+skillshield lock --folder my-agent/        # lock a folder with no SKILL.md as one unit
 skillshield --version
 ```
 
@@ -35,6 +36,8 @@ Options for `skillshield scan`:
 Set `NO_COLOR` to any non-empty value, or pass `--no-color` to `scan` or `check`, to disable coloured terminal output. Redirected output stays plain; an empty `NO_COLOR` value leaves terminal colours enabled.
 
 `skillshield lock` writes `skillshield.lock` (or the path given with `--output`): a SHA-256 hash of every file in each skill, and the risk level each skill had when it was locked. A skill is a directory with a `SKILL.md`. Directories skipped during scanning are left out, except compiled Python, and symbolic links are recorded by their target without being followed. The file has sorted keys and paths relative to itself, so locking the same skills again gives the same bytes and the file diffs cleanly in git.
+
+With `--folder`, `skillshield lock` records the folder you name as one unit, whether or not it holds a `SKILL.md`. Use it for an agent folder that holds only instruction files, such as `CLAUDE.md`, `AGENTS.md` or `CONTEXT.md`. The lock marks the entry `"folder": true`, and `verify` then hashes the whole folder again, so a `SKILL.md` added inside it is reported as an added file, not a new skill. Without the option, a folder with no `SKILL.md` exits 2 and suggests `--folder`, and lock files for skills are unchanged. Each run of `lock` writes the whole lock file, so give a folder its own file with `--output` if you also lock skills.
 
 `skillshield verify` hashes the skills again and compares them with `skillshield.lock` (or the path given with `--lock`). For each skill it names the files added, removed or changed (a changed symbolic link points somewhere else) and a change in risk level, then the skills that are new since locking and the locked skills that are missing. Only locked skills under the given path are compared, so verifying one skill does not report the rest as missing. `--format json` prints the same report as JSON with sorted keys:
 

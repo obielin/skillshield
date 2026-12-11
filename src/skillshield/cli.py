@@ -593,17 +593,28 @@ def cmd_lock(args) -> int:
         if not lock_file.name or lock_file.is_dir():
             print(f"Error: --output {args.output} must be a file path, not a directory")
             return 2
-        skills = find_skills(target) if stat.S_ISDIR(target_mode) else []
+        if not stat.S_ISDIR(target_mode):
+            skills = []
+        elif args.folder:
+            skills = [target]
+        else:
+            skills = find_skills(target)
         if not skills:
+            hint = "" if args.folder else "; to lock it as one folder, add --folder"
             print(
-                f"Error: no skills found in {args.target} (a skill is a directory with a SKILL.md)"
+                f"Error: no skills found in {args.target} "
+                f"(a skill is a directory with a SKILL.md){hint}"
             )
             return 2
-        write_lock(build_lock(skills, lock_file), lock_file)
+        folders = frozenset(skills) if args.folder else frozenset()
+        write_lock(build_lock(skills, lock_file, folders), lock_file)
     except (LockError, OSError) as exc:
         print(f"Error: {exc}")
         return 2
-    print(f"Locked {len(skills)} skill(s) in {lock_file}")
+    if args.folder:
+        print(f"Locked the folder {args.target} in {lock_file}")
+    else:
+        print(f"Locked {len(skills)} skill(s) in {lock_file}")
     return 0
 
 
@@ -796,7 +807,9 @@ Examples:
         description=(
             "Record a SHA-256 hash of every file in each skill under TARGET, so later "
             "changes can be detected. A skill is a directory with a SKILL.md; if TARGET "
-            "has one itself, TARGET is the skill."
+            "has one itself, TARGET is the skill. With --folder, TARGET is locked as one "
+            "unit whether or not it holds a SKILL.md, such as an agent folder with only "
+            "CLAUDE.md or AGENTS.md."
         ),
     )
     p_lock.add_argument("target", help="A skill directory, or a directory of skills")
@@ -805,6 +818,11 @@ Examples:
         "-o",
         default=DEFAULT_LOCK_FILE,
         help="Where to write the lock file (default: skillshield.lock)",
+    )
+    p_lock.add_argument(
+        "--folder",
+        action="store_true",
+        help="Lock TARGET as one unit, even without a SKILL.md",
     )
     p_lock.set_defaults(func=cmd_lock)
 
