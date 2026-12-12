@@ -1,0 +1,13 @@
+{
+  "about": "Public skill repositories that SkillShield's false-positive benchmark scans (#70). Each is pinned to a full commit so a run can be repeated. Only the address and commit are kept here; no files are copied into this repository.",
+  "repositories": [
+    {"repo": "anthropics/skills", "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0", "rationale": "Anthropic's public skills, maintained and reviewed by Anthropic."},
+    {"repo": "openai/skills", "commit": "49f948faa9258a0c61caceaf225e179651397431", "rationale": "OpenAI's public skills for Codex, maintained by OpenAI."},
+    {"repo": "vercel-labs/agent-skills", "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97", "rationale": "Vercel's public agent skills, maintained by Vercel."},
+    {"repo": "obra/superpowers", "commit": "22f0b463e7a5e579904dd6211a520321035526f7", "rationale": "A widely used public skills library, maintained by its author."},
+    {"repo": "huggingface/skills", "commit": "b6c2970abe68217cdca8236c92c1cb82cbb1b0c7", "rationale": "Hugging Face's public skills, maintained by Hugging Face."},
+    {"repo": "github/awesome-copilot", "commit": "661f6a79af554bc8dde726805b757a35b3a6224a", "rationale": "GitHub's curated collection of Copilot skills, reviewed by GitHub."},
+    {"repo": "microsoft/skills", "commit": "97ff865966d669c47be27703977f30df64d3533b", "rationale": "Microsoft's public skills, maintained by Microsoft."},
+    {"repo": "trailofbits/skills", "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5", "rationale": "Trail of Bits' public security skills, maintained by Trail of Bits. They describe attacks in order to find them, so they test how SkillShield treats security writing."}
+  ]
+}
