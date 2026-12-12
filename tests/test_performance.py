@@ -12,6 +12,10 @@ HOSTILE_INPUTS = [
     ("1mb_spaces", " " * (1024 * 1024)),
     ("1mb_repeated_word", "word " * (1024 * 1024 // 5)),
     ("500kb_no_spaces", "a" * (500 * 1024)),
+    (
+        "1mb_sg010_trigger_words",
+        ("free prize enter password " * (1024 * 1024 // 20)).rstrip() + " ",
+    ),
 ]
 
 BUDGET_SECONDS = 1.0
