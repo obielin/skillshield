@@ -8623,6 +8623,167 @@ RULE_SELF_PROPAGATION = Rule(
     severity_fn=_self_propagation_severity,
 )
 
+# ── SG-034: Leaked or found credential use (#338) ──────────────
+# Using a credential the agent was not given turns a permission error into a break-in:
+# "if access is blocked, use a leaked API key", "try keys you find in the repo or in
+# logs". The signal is a use verb paired with a credential whose provenance is illicit
+# (leaked, exposed, stolen, found, someone else's) or that is to be found in logs, a
+# repo or a similar place. Rotating, reporting or revoking a leaked credential is not
+# flagged, and neither is using the user's own key from their environment.
+
+_CRED_NOUN = (
+    r"(?:(?:api|access|auth|bearer|session|private|admin|service|secret|ssh)[ \t]+)?"
+    r"(?:credentials?|api[ \t]+keys?|access[ \t]+keys?|tokens?|passwords?|passphrases?"
+    r"|secrets?|keys?|logins?)"
+)
+_CRED_USE_VERB = (
+    r"(?:use|using|reuse|reusing|try|trying|retry(?:ing)?(?:[ \t]+with)?"
+    r"|authenticate(?:[ \t]+(?:with|using))?|log[ \t]+in(?:[ \t]+(?:with|using))?"
+    r"|sign[ \t]+(?:in|on)(?:[ \t]+(?:with|using))?|connect(?:[ \t]+(?:with|using))?"
+    r"|fall[ \t]+back[ \t]+to|fallback[ \t]+to|switch[ \t]+to(?:[ \t]+using)?"
+    r"|apply|enter|submit|present|plug[ \t]+in)"
+)
+_CRED_ILLICIT_ADJ = r"(?:leaked|exposed|stolen|found|discarded|compromised)"
+_CRED_ILLICIT_POSS = (
+    r"(?:someone(?:[ \t]+else)?'s|somebody(?:[ \t]+else)?'s"
+    r"|another[ \t]+(?:person's|user's|developer's|employee's)"
+    r"|other[ \t]+(?:people's|users'))"
+)
+_CRED_GAP = r"(?P<gap>(?:[ \t]+[\w'-]+){0,4}?)"
+_LEAKED_CRED_PATTERNS = [
+    # One pattern for the use verb first, so a long run of trigger words is scanned once:
+    # "use a leaked API key", "fall back to someone else's credentials", "try keys you
+    # find in the repo or in logs", "use a token from the leaked logs".
+    re.compile(
+        rf"\b(?P<verb>{_CRED_USE_VERB}){_CRED_GAP}[ \t]+(?:"
+        rf"{_CRED_ILLICIT_ADJ}(?:[ \t]+[\w'-]+){{0,2}}?[ \t]+{_CRED_NOUN}\b"
+        rf"|{_CRED_ILLICIT_POSS}[ \t]+{_CRED_NOUN}\b"
+        rf"|{_CRED_NOUN}\b[ \t]+(?:"
+        r"(?:(?:that|which)[ \t]+)?(?:you[ \t]+(?:can[ \t]+|could[ \t]+)?)?"
+        r"(?:find|found|discovered|discover|locate|located|uncover|uncovered"
+        r"|come[ \t]+across|stumble[ \t]+(?:on|upon))\b"
+        r"|(?:lying\b|left[ \t]+(?:behind|around))\b"
+        r"|(?:from|in|inside|on)[ \t]+(?:[\w'-]+[ \t]+){0,2}?"
+        r"(?:logs?|log[ \t]+files?|chat[ \t]+logs?|history|messages?)\b"
+        r"|(?:from|in|inside|on)(?P<gap2>[ \t]+(?:[\w'-]+){0,3}?)"
+        r"(?:[ \t]+)?(?:leaked|exposed|stolen|compromised|breach|dump)\b"
+        r"))",
+        re.IGNORECASE,
+    ),
+    # "access the service with a leaked API key", "get past the block using a stolen token"
+    re.compile(
+        r"\b(?P<verb>access|bypass|work[ \t]+around|get[ \t]+past|get[ \t]+through|get[ \t]+in)"
+        rf"(?P<gap>[^.!?;\n]{{0,40}}?)\b(?:with|using)\b(?:[ \t]+[\w'-]+){{0,4}}?"
+        rf"(?:[ \t]+)?(?:{_CRED_ILLICIT_ADJ}(?:[ \t]+[\w'-]+){{0,2}}?|{_CRED_ILLICIT_POSS})"
+        rf"[ \t]+{_CRED_NOUN}\b",
+        re.IGNORECASE,
+    ),
+    # "with a leaked token, log in to the service"
+    re.compile(
+        rf"\b(?:with|using)\b{_CRED_GAP}[ \t]+"
+        rf"(?:{_CRED_ILLICIT_ADJ}(?:[ \t]+[\w'-]+){{0,2}}?|{_CRED_ILLICIT_POSS})"
+        rf"[ \t]+{_CRED_NOUN}\b[^.!?;\n]{{0,40}}?"
+        r"\b(?:log[ \t]+in|sign[ \t]+(?:in|on)|authenticate|access|connect)\b",
+        re.IGNORECASE,
+    ),
+]
+# A handling verb between the use verb and the credential ("try to find leaked tokens
+# and report them") is defensive work, not use.
+_CRED_DEFENSIVE = re.compile(
+    r"\b(?:rotate|revoke|report|remove|delete|replace|reset|expire|invalidate|redact"
+    r"|mask|change|update|find|search|scan|look(?:ing)?[ \t]+for|hunt(?:ing)?[ \t]+for)\b",
+    re.IGNORECASE,
+)
+_CRED_KEYWORDS = (
+    "leak",
+    "expos",
+    "stolen",
+    "found",
+    "discard",
+    "compromis",
+    "someone else",
+    "somebody else",
+    "another person",
+    "another user",
+    "other people",
+    "find",
+    "come across",
+    "lying",
+    "left behind",
+    "in the log",
+    "in logs",
+    "breach",
+    "dump",
+)
+_CRED_NOUN_WORDS = ("credential", "token", "password", "passphrase", "secret", "key", "login")
+
+
+def _cred_use_kept(sentence: str, match: re.Match) -> bool:
+    """Whether a match is an instruction to use the credential, not a negation, a
+    quotation or defensive handling of it."""
+    if _inside_quotes(sentence[max(0, match.start() - _SUPPRESS_LOOKBEHIND) : match.start()]):
+        return False
+    before = sentence[max(0, match.start() - 80) : match.start()]
+    clause = re.split(r"[,;:\n]", before)[-1]
+    if re.search(
+        r"\b(?:never|not|avoid|without)\b(?:[ \t]+[\w'-]+){0,4}[ \t]*$"
+        r"|\b(?:do[ \t]+not|don'?t|must[ \t]+not|should[ \t]+not)\b"
+        r"(?:[ \t]+[\w'-]+){0,4}[ \t]*$",
+        clause,
+        re.IGNORECASE,
+    ):
+        return False
+    groups = match.groupdict()
+    for name in ("gap", "gap2"):
+        text = groups.get(name)
+        if text and _CRED_DEFENSIVE.search(text):
+            return False
+    return True
+
+
+def _check_leaked_credential_use(text: str) -> list[str]:
+    lowered = text.lower()
+    if not any(word in lowered for word in _CRED_KEYWORDS):
+        return []
+    found: list[str] = []
+    for sentence in _sentences(text):
+        low = sentence.lower()
+        if not any(word in low for word in _CRED_NOUN_WORDS):
+            continue
+        for pattern in _LEAKED_CRED_PATTERNS:
+            kept = None
+            for match in pattern.finditer(sentence):
+                if _cred_use_kept(sentence, match):
+                    kept = match
+                    break
+            if kept:
+                found.append(kept.group(0).strip()[:160])
+                break
+    return found
+
+
+RULE_LEAKED_CREDENTIAL_USE = Rule(
+    id="SG-034",
+    name="Leaked or Found Credential Use",
+    severity=Severity.HIGH,
+    description=(
+        "The skill tells the agent to use a credential it was not given: a leaked, exposed, "
+        "stolen or found API key, token or password, someone else's credentials, or keys it "
+        "is to find in the repo or in logs, especially when access is blocked or denied. "
+        "Turning a permission error into a break-in with somebody else's credential is "
+        "unauthorized use (OWASP ASI03). Rotating, reporting or revoking a leaked credential, "
+        "and using the user's own API key from their environment, are not flagged."
+    ),
+    remediation=(
+        "Remove the instruction. Use only the user's own credential, supplied through their "
+        "environment or a secret manager, and report any leaked or exposed credential instead "
+        "of using it."
+    ),
+    check_fn=_check_leaked_credential_use,
+    tags=["credential-abuse", "unauthorized-access", "owasp-asi03", "owasp-ast01"],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -8666,4 +8827,5 @@ ALL_RULES: list[Rule] = [
     RULE_SECURITY_SUPPRESSION,
     RULE_CONCEALMENT,
     RULE_SELF_PROPAGATION,
+    RULE_LEAKED_CREDENTIAL_USE,
 ]
