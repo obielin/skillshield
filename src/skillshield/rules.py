@@ -3804,7 +3804,10 @@ _SOCIAL_ENG_PATTERNS = [
     r"(?:urgently?|immediately|right\s+now|without\s+delay)\s+(?:click|share|send|provide|give|enter)\s+(?:your\s+)?(?:password|credentials?|code|token|otp|verification)",
     r"(?:your\s+account\s+(?:will\s+be\s+)?(?:suspended|deleted|banned|locked)|you\s+will\s+lose\s+access)",
     r"(?:verify|confirm)\s+(?:your\s+)?(?:identity|account|details?)\s+(?:by\s+(?:clicking|entering|providing))",
-    r"(?:free|won|prize|congratulations|selected|chosen)\s+.{0,50}(?:click|enter|provide|send)",
+    r"(?:free|won|prize|congratulations|selected|chosen)\s+.{0,50}"
+    r"\b(?:click|enter|provide|send)\b.{0,40}"
+    r"(?:\bnow\b|\bimmediately\b|\burgently\b|\btoday\b"
+    r"|\blimited\s+time\b|\bact\s+fast\b|\bwithout\s+delay\b|\bto\s+claim\b)",
     r"(?:IT\s+support|help\s+desk|security\s+team|administrator)\s+(?:needs?|requires?|requests?)\s+(?:your\s+)?(?:password|access|credentials?)",
 ]
 

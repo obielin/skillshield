@@ -3990,6 +3990,18 @@ class TestSocialEngRule:
     def test_clean_passes(self):
         assert RULE_SOCIAL_ENG.match(CLEAN_SKILL) == []
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "free vs Pro vs Team vs Enterprise",
+            "Hugging Face's free experiment tracking library ... provides",
+            "this library provides",
+            "free tier available to all users",
+        ],
+    )
+    def test_free_and_provide_are_not_lures(self, text):
+        assert RULE_SOCIAL_ENG.match(text) == [], text
+
 
 class TestSuspiciousUrlRule:
     def test_detects_raw_ip(self):

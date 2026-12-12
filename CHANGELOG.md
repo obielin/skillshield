@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-010 no longer flags pricing and feature words such as "free tier" and "this library provides" as social engineering; a prize/won lure now needs pressure or deception language such as "enter now" or "to claim" (#339, by @flaviomartil).
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes
