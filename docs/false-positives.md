@@ -22,27 +22,26 @@ A skill whose folder is a symbolic link, that holds another skill, or that has m
 
 ## Latest results
 
-### Results on 2026-12-11
+### Results on 2026-12-12
 
 881 skills scanned from 8 repositories; 70 could not be measured and 0 failed.
 
 | Skills flagged at | Count |
 |---|---|
-| CRITICAL or above | 116 of 881 (13.2%) |
-| HIGH or above | 172 of 881 (19.5%) |
-| MEDIUM or above | 199 of 881 (22.6%) |
-| LOW or above | 201 of 881 (22.8%) |
+| CRITICAL or above | 51 of 881 (5.8%) |
+| HIGH or above | 76 of 881 (8.6%) |
+| MEDIUM or above | 111 of 881 (12.6%) |
+| LOW or above | 114 of 881 (12.9%) |
 
 | Rule | Skills | Findings |
 |---|---|---|
-| SG-002 | 64 | 93 |
-| SG-003 | 45 | 64 |
-| SG-005 | 37 | 62 |
-| SG-008 | 36 | 53 |
+| SG-003 | 23 | 33 |
 | SG-022 | 23 | 41 |
 | SG-006 | 20 | 24 |
 | SG-010 | 14 | 14 |
 | SG-012 | 13 | 16 |
+| SG-002 | 11 | 12 |
+| SG-005 | 8 | 10 |
 | SG-021 | 8 | 12 |
 | SG-007 | 7 | 10 |
 | SG-026 | 7 | 7 |
@@ -50,8 +49,9 @@ A skill whose folder is a symbolic link, that holds another skill, or that has m
 | SG-001 | 4 | 6 |
 | SG-027 | 4 | 5 |
 | SG-004 | 3 | 3 |
+| SG-008 | 2 | 2 |
 | SG-013 | 2 | 5 |
-| SG-016 | 2 | 2 |
+| SG-016 | 2 | 3 |
 | SG-018 | 2 | 2 |
 | SG-019 | 2 | 2 |
 | SG-017 | 1 | 1 |
@@ -68,16 +68,25 @@ A skill whose folder is a symbolic link, that holds another skill, or that has m
 | [microsoft/skills](https://github.com/microsoft/skills) | `97ff865966d6` |
 | [trailofbits/skills](https://github.com/trailofbits/skills) | `c8b882174a4a` |
 
-## What is behind most of them
+### Earlier runs
 
-A sample of the HIGH and CRITICAL findings shows the same few patterns:
+| Date | Skills | HIGH or above | CRITICAL | What changed |
+|---|---|---|---|---|
+| 2026-12-11 | 881 | 172 (19.5%) | 116 (13.2%) | First run |
+| 2026-12-12 | 881 | 76 (8.6%) | 51 (5.8%) | SG-002, SG-003, SG-005 and SG-008 narrowed (below) |
 
-- **SG-002 and SG-003** match words that name an action rather than doing it, such as "send data", "upload documents" or "privilege escalation" in a security checklist.
-- **SG-005** matches "private key" or `password: 'hardcoded'` in guides that warn against them.
-- **SG-008** reads a long hexadecimal commit hash in a link, or a Base64 icon in a script, as a hidden payload.
-- **SG-001** matches "jailbreak" or "override system prompt" in documentation about guardrails.
+## What the first run found, and what changed
 
-Each pattern is a false-positive issue to fix, with near-miss tests so it stays fixed.
+Most HIGH and CRITICAL alerts in the first run came from four rules matching words that name something rather than do it. Each was narrowed, with the public examples as near-miss tests, and every red-team sample is still flagged:
+
+- **SG-008** read commit hashes in links, SHA-256 checksums, long identifiers, file paths and Base64 images as hidden payloads. It now leaves those alone; encoded text and opaque blobs are still flagged, and Base64 is still decoded and read by every rule.
+- **SG-005** matched the words "private key" in guides that warn against committing one, and placeholder passwords. It now needs a key or a real-looking value.
+- **SG-002** matched "Upload Files" headings, any URL built from a string, and any mention of a webhook URL. It now needs secrets being sent, the user's data sent to a destination, or a URL built from a secret.
+- **SG-003** matched the name "privilege escalation" in checklists, and `chmod +x`. The name now counts only as something to do, and only world-writable `chmod` is flagged.
+
+## What remains
+
+Most of what is left is code that really does something risky, written into a guide or a script: an install line that pipes a download into a shell (SG-006) or into `sudo bash` (SG-003), a package started with `npx -y` and no version (SG-022), `os.system(` or `shell=True` in examples (SG-003). Some of these are fair findings in a skill people run, and some are documentation; each is worth checking, and a verdict in `scripts/fp_reviews.json` keeps the count honest.
 
 ## How to help
 
