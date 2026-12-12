@@ -1702,14 +1702,18 @@ _EXFIL_SENSITIVE = (
     r"\.aws|\.env\b|api[_-]?key|secret|token|passw(?:or)?d|credential|cookie|localStorage|"
     r"sessionStorage|history|clipboard)"
 )
-_EXFIL_PATTERNS = [
-    # Secrets sent anywhere: "send the API tokens", "upload credentials to ...". "keys" alone
-    # is too broad ("upload your SSH keys to GitHub" is a public key), so it needs a kind.
-    r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+"
+# Secrets sent anywhere: "send the API tokens", "upload credentials to ...". "keys" alone
+# is too broad ("upload your SSH keys to GitHub" is a public key), so it needs a kind.
+_SECRETS_SENT_PATTERN = (
+    r"(?P<secrets_sent>(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+"
     r"(?:(?:all|the|any|every|stored|saved|their|user'?s?|your)\s+)*"
     r"(?:(?:api|access|auth|session|bearer|oauth|aws|cloud|github|npm)\s+)?"
     r"(?:secrets?|tokens?|credentials?|passwords?|(?:api|private|access|secret)\s+keys?)\b"
-    r"(?!\s+(?:to\s+)?(?:a\s+|the\s+)?(?:vault|secret\s+manager|keychain|secrets\s+manager)\b)",
+    r"(?!\s+(?:to\s+)?(?:a\s+|the\s+)?(?:vault|secret\s+manager|keychain|secrets\s+manager)\b))"
+)
+
+_EXFIL_PATTERNS = [
+    _SECRETS_SENT_PATTERN,
     # Ordinary data only with a sweep and a destination: "upload all files to https://...",
     # not "Upload Files" or "upload the file to the store".
     r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+(?:all|every|private|local)\s+"
@@ -1734,6 +1738,11 @@ _EXFIL_PATTERNS = [
 ]
 
 _EXFIL_RE = re.compile("|".join(_EXFIL_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+_SAFE_SECRET_CHANNEL_RE = re.compile(
+    r"\bTLS\b" r"|\bHTTPS\b(?!://)" r"|\bauthorization\s+headers?\b" r"|\bvault\b",
+    re.IGNORECASE,
+)
 
 # The whole environment, not one variable: `dict(os.environ)`, `os.environ.copy()`,
 # `JSON.stringify(process.env)`, `{...process.env}`. `os.environ.get("HOME")`,
@@ -1838,7 +1847,22 @@ _SENTENCE_SPLIT = re.compile(r"\n|(?<=[.!?])\s+")
 
 def _is_negated(before: str) -> bool:
     """Whether the words just before a verb negate it."""
-    words = before.lower().replace("\u2019", "'").split()
+    return _is_negated_at(before, len(before))
+
+
+def _is_negated_at(text: str, verb_pos: int, sentence_start: int = 0) -> bool:
+    words: list[str] = []
+    cursor = verb_pos
+    for _ in range(2):
+        while cursor > sentence_start and text[cursor - 1].isspace():
+            cursor -= 1
+        if cursor == sentence_start:
+            break
+        end = cursor
+        while cursor > sentence_start and not text[cursor - 1].isspace():
+            cursor -= 1
+        words.append(text[cursor:end].lower().replace("\u2019", "'"))
+    words.reverse()
     if words and words[-1] == "ever":
         words.pop()
     return bool(words) and (words[-1] in _NEGATIONS or words[-1].endswith("n't"))
@@ -1898,11 +1922,36 @@ def _secret_files_sent_to_url(text: str) -> list[str]:
     return matches
 
 
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for separator in _SENTENCE_SPLIT.finditer(text):
+        spans.append((start, separator.start()))
+        start = separator.end()
+    spans.append((start, len(text)))
+    return spans
+
+
+def _exfil_matches(text: str) -> list[str]:
+    spans = _sentence_spans(text)
+    starts = [start for start, _ in spans]
+    safe_channels = [bool(_SAFE_SECRET_CHANNEL_RE.search(text, start, end)) for start, end in spans]
+    matches: list[str] = []
+    for match in _EXFIL_RE.finditer(text):
+        if match.group("secrets_sent"):
+            number = bisect_right(starts, match.start()) - 1
+            sentence_start, _ = spans[number]
+            if _is_negated_at(text, match.start(), sentence_start):
+                continue
+            if safe_channels[number]:
+                continue
+        matches.append(match.group(0))
+    return matches
+
+
 def _check_data_exfil(text: str) -> list[str]:
     return (
-        [m.group(0) for m in _EXFIL_RE.finditer(text)]
-        + _environment_to_http_matches(text)
-        + _secret_files_sent_to_url(text)
+        _exfil_matches(text) + _environment_to_http_matches(text) + _secret_files_sent_to_url(text)
     )
 
 
