@@ -121,11 +121,10 @@ def test_sarif_lists_every_file_the_scan_skipped(tmp_path):
         ".venv/notes.md",
         ".venv/pyvenv.cfg",
         "helper.zip",
-        "scripts/setup.ps1",
     ]
     summary = (tmp_path / "summary.md").read_text()
-    assert "| Unscanned files | 5 |" in summary
-    assert "`scripts/setup.ps1`" in summary
+    assert "| Unscanned files | 4 |" in summary
+    assert "`scripts/setup.ps1`" not in summary
 
 
 def test_a_file_scanned_by_a_later_input_is_not_listed_as_skipped(tmp_path):

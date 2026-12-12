@@ -53,6 +53,13 @@ _LEVEL_RANK = {"SAFE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 # Skill file extensions supported
 SKILL_EXTENSIONS = {
+    ".ps1",
+    ".psm1",
+    ".bat",
+    ".cmd",
+    ".rb",
+    ".pl",
+    ".applescript",
     ".mdc",
     ".md",
     ".txt",
@@ -68,6 +75,18 @@ SKILL_EXTENSIONS = {
     ".xml",
     ".html",
 }
+
+
+def _is_shebang_script(path: Path) -> bool:
+    if path.suffix:
+        return False
+    try:
+        with path.open("rb") as stream:
+            prefix = stream.read(512)
+        return prefix.startswith(b"#!") and b"\0" not in prefix
+    except OSError:
+        return False
+
 
 # Extensionless instruction files read by coding agents.
 _AGENT_RULE_FILENAMES = {".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".rules"}
@@ -960,7 +979,12 @@ class SkillScanner:
             p
             for p in all_files
             if skipped_folders[p] is None
-            and (p.suffix.lower() in exts or _is_agent_rule_file(p) or _is_tool_listing_file(p))
+            and (
+                p.suffix.lower() in exts
+                or _is_agent_rule_file(p)
+                or _is_tool_listing_file(p)
+                or (extensions is None and _is_shebang_script(p))
+            )
         ]
         selected_paths = set(paths)
         # A compiled file selected above already reaches

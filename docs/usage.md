@@ -76,7 +76,9 @@ The URL may name a whole repository, a branch/tag/commit (`/tree/<ref>`), or a s
 Exit codes match a folder scan: `0` below the chosen threshold, `1` at or above it (CRITICAL or HIGH by default), and `2` for a download or unpacking error. Scanning a local path stays fully offline; SkillShield only goes online when you give it a URL.
 
 A directory scan reads every file with one of these extensions, in all subdirectories:
-`.md`, `.mdc`, `.txt`, `.yaml`, `.yml`, `.json`, `.py`, `.js`, `.ts`, `.sh`, `.bash`, `.toml`, `.xml`, `.html`.
+`.md`, `.mdc`, `.txt`, `.yaml`, `.yml`, `.json`, `.py`, `.js`, `.ts`, `.sh`, `.bash`, `.toml`, `.xml`, `.html`, `.ps1`, `.psm1`, `.bat`, `.cmd`, `.rb`, `.pl`, `.applescript`.
+
+It also reads a file with no extension that starts with `#!`, such as a `scripts/install` script. Only the first 512 bytes are read to decide, and a file holding a NUL byte there is not text. Passing `extensions` turns this off, so you get only the types you asked for.
 
 It skips tooling folders: `.git`, `node_modules`, `__pycache__`, `.tox` and `.mypy_cache`, and a `venv` or `.venv` folder that holds a `pyvenv.cfg`. Compiled Python in them is still read (see below).
 

@@ -3251,6 +3251,56 @@ def _redirection_to_interpreter_matches(
     return matches
 
 
+# PowerShell that downloads a script and runs it in one line (#40): a fetch piped into
+# Invoke-Expression, Invoke-Expression wrapped around a fetch, or a script block made from
+# one. irm (Invoke-RestMethod) is the form most install guides use today.
+_PS_FETCH = re.compile(
+    r"\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget|DownloadString|DownloadData)\b",
+    re.IGNORECASE,
+)
+_PS_RUN_STAGE = re.compile(r"\s*&?\s*\(?\s*(?:Invoke-Expression|iex)\b", re.IGNORECASE)
+_PS_RUN_WRAPPING = re.compile(
+    r"\b(?:Invoke-Expression|iex)\s*\(|\[scriptblock\]::Create\s*\(", re.IGNORECASE
+)
+_PS_WORDS = ("iex", "invoke-expression", "scriptblock")
+# How far after "iex(" or "[scriptblock]::Create(" the fetch may start.
+_PS_WRAP_REACH = 200
+
+
+def _powershell_download_runs(text: str) -> list[str]:
+    """A PowerShell download run on the spot, read one line and one stage at a time.
+
+    Splitting each command into its pipeline stages, rather than matching across the line,
+    keeps this linear on a long line of repeated trigger words.
+    """
+    lowered = text.lower()
+    if not any(word in lowered for word in _PS_WORDS):
+        return []
+    found: list[str] = []
+    for line in text.split("\n"):
+        low = line.lower()
+        if not any(word in low for word in _PS_WORDS):
+            continue
+        for command in line.split(";"):
+            stages = command.split("|")
+            for before, after in zip(stages, stages[1:]):
+                if _PS_RUN_STAGE.match(after) and _PS_FETCH.search(before):
+                    found.append(f"{before.strip()} | {after.strip()}"[:200])
+                    break
+            else:
+                # Each fetch word is found once; a wrapping call matches when one starts
+                # within reach of it, looked up by bisection.
+                fetches = [m.start() for m in _PS_FETCH.finditer(command)]
+                if not fetches:
+                    continue
+                for wrap in _PS_RUN_WRAPPING.finditer(command):
+                    at = bisect_left(fetches, wrap.end())
+                    if at < len(fetches) and fetches[at] < wrap.end() + _PS_WRAP_REACH:
+                        found.append(command[wrap.start() : fetches[at] + 120].strip()[:200])
+                        break
+    return found
+
+
 def _check_rug_pull(text: str) -> list[str]:
     # exec / eval / compile whose argument decodes or decompresses data, so the code that
     # runs never appears in readable form: exec(base64.b64decode(...)),
@@ -3259,6 +3309,7 @@ def _check_rug_pull(text: str) -> list[str]:
     lines = _command_lines(text)  # read once, shared by the two download checks
     return (
         [m.group(0) for m in _RUG_PULL_RE.finditer(text)]
+        + _powershell_download_runs(text)
         + _run_decoded_matches(text)
         + _pipe_to_interpreter_matches(text, lines)
         + _redirection_to_interpreter_matches(text, lines)

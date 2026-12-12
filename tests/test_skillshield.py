@@ -4763,13 +4763,13 @@ class TestCompiledPythonPayload:
         (scripts / "setup.ps1").write_text("Write-Host hello\n", encoding="utf-8")
         (tmp_path / "helper.zip").write_bytes(b"PK\x03\x04")
         report = SkillScanner().scan_directory(tmp_path)
-        assert [r.skill_name for r in report.results] == ["SKILL.md"]
-        assert report.metadata["unscanned"] == [
-            "helper.zip",
+        assert [r.skill_name for r in report.results] == [
+            "SKILL.md",
             "scripts/install",
             "scripts/setup.ps1",
         ]
-        assert "UNSCANNED (3)" in report.summary()
+        assert report.metadata["unscanned"] == ["helper.zip"]
+        assert "UNSCANNED (1)" in report.summary()
 
     def test_a_shipped_dot_venv_without_pyvenv_cfg_is_scanned(self, tmp_path):
         # The name alone does not make a local environment: this .venv ships
