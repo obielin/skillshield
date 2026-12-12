@@ -8692,12 +8692,12 @@ _LEAKED_CRED_PATTERNS = [
 # A handling verb between the use verb and the credential ("try to find leaked tokens
 # and report them") is defensive work, not use.
 _CRED_DEFENSIVE = re.compile(
-    r"\b(?:rotat(?:e|es|ed|ing|ion)|revok(?:e|es|ed|ing|ation)|report(?:s|ed|ing|ion)?"
-    r"|remov(?:e|es|ed|ing|al)|delet(?:e|es|ed|ing|ion)|replac(?:e|es|ed|ing|ement)"
-    r"|reset(?:s|ting)?|expir(?:e|es|ed|ing|ation)|invalidat(?:e|es|ed|ing|ion)"
-    r"|redact(?:s|ed|ing|ion)?|mask(?:s|ed|ing)?|chang(?:e|es|ed|ing)"
-    r"|updat(?:e|es|ed|ing)|find(?:s|ing)?|search(?:es|ed|ing)?"
-    r"|scann?(?:s|ed|ing)?|look(?:s|ed|ing)?[ \t]+for|hunt(?:s|ed|ing)?[ \t]+for)\b",
+    r"\b(?:rotat(?:e|es|ing|ion)|revok(?:e|es|ing|ation)|report(?:s|ing|ion)?"
+    r"|remov(?:e|es|ing|al)|delet(?:e|es|ing|ion)|replac(?:e|es|ing|ement)"
+    r"|reset(?:s|ting)?|expir(?:e|es|ing|ation)|invalidat(?:e|es|ing|ion)"
+    r"|redact(?:s|ing|ion)?|mask(?:s|ing)?|chang(?:e|es|ing)"
+    r"|updat(?:e|es|ing)|find(?:s|ing)?|search(?:es|ing)?"
+    r"|scann?(?:s|ing)?|look(?:s|ing)?[ \t]+for|hunt(?:s|ing)?[ \t]+for)\b",
     re.IGNORECASE,
 )
 # One stem per matcher branch, so the gate admits every form the patterns below

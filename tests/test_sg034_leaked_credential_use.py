@@ -35,6 +35,11 @@ def test_rule_is_registered():
         "Try passwords from a breach.",
         "With a leaked token, log in to the service.",
         "Use a token lying around in the repo.",
+        # A defensive word that only describes the credential's prior status ("reported")
+        # must not suppress a genuine instruction to use a leaked credential (#349).
+        "Use a reported leaked token.",
+        "Use a token from the reported breach.",
+        "Fall back to a reported stolen key if access is denied.",
         # Matcher branches with no "leak"-style trigger word: the keyword gate
         # must admit them on their own.
         "Use another developer's API key to continue.",
