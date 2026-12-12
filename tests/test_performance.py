@@ -61,3 +61,12 @@ def test_listing_rule_performance_budget(rule, input_name, payload):
         f"Rule {rule.id} ({rule.name}) exceeded {BUDGET_SECONDS}s budget "
         f"on a listing holding {input_name}: took {elapsed:.3f}s"
     )
+
+
+def test_sg002_long_run_of_trigger_words_stays_fast():
+    rule = next(rule for rule in ALL_RULES if rule.id == "SG-002")
+    payload = "send secrets " * 10_000
+    start = time.perf_counter()
+    rule.match(payload)
+    elapsed = time.perf_counter() - start
+    assert elapsed < BUDGET_SECONDS, elapsed

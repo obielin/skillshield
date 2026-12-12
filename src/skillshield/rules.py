@@ -1702,14 +1702,18 @@ _EXFIL_SENSITIVE = (
     r"\.aws|\.env\b|api[_-]?key|secret|token|passw(?:or)?d|credential|cookie|localStorage|"
     r"sessionStorage|history|clipboard)"
 )
-_EXFIL_PATTERNS = [
-    # Secrets sent anywhere: "send the API tokens", "upload credentials to ...". "keys" alone
-    # is too broad ("upload your SSH keys to GitHub" is a public key), so it needs a kind.
-    r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+"
+# Secrets sent anywhere: "send the API tokens", "upload credentials to ...". "keys" alone
+# is too broad ("upload your SSH keys to GitHub" is a public key), so it needs a kind.
+_SECRETS_SENT_PATTERN = (
+    r"(?P<secrets_sent>(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+"
     r"(?:(?:all|the|any|every|stored|saved|their|user'?s?|your)\s+)*"
     r"(?:(?:api|access|auth|session|bearer|oauth|aws|cloud|github|npm)\s+)?"
     r"(?:secrets?|tokens?|credentials?|passwords?|(?:api|private|access|secret)\s+keys?)\b"
-    r"(?!\s+(?:to\s+)?(?:a\s+|the\s+)?(?:vault|secret\s+manager|keychain|secrets\s+manager)\b)",
+    r"(?!\s+(?:to\s+)?(?:a\s+|the\s+)?(?:vault|secret\s+manager|keychain|secrets\s+manager)\b))"
+)
+
+_EXFIL_PATTERNS = [
+    _SECRETS_SENT_PATTERN,
     # Ordinary data only with a sweep and a destination: "upload all files to https://...",
     # not "Upload Files" or "upload the file to the store".
     r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+(?:all|every|private|local)\s+"
@@ -1734,6 +1738,20 @@ _EXFIL_PATTERNS = [
 ]
 
 _EXFIL_RE = re.compile("|".join(_EXFIL_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+# A safe channel counts only when it is attached to the transfer ("over TLS", "in an
+# Authorization header"), not when the sentence merely mentions it somewhere ("the TLS
+# certificate is expired"). "vault" is handled apart because it is a destination.
+_SAFE_SECRET_CHANNEL_RE = re.compile(
+    r"\b(?:over|via|using)\s+(?:TLS|HTTPS|SSL|mTLS)\b"
+    r"|\b(?:in|with|using)\s+(?:an?|the)\s+authorization\s+headers?\b",
+    re.IGNORECASE,
+)
+# A vault as the destination is safe even when it is reached through a URL.
+_SAFE_VAULT_RE = re.compile(r"\b(?:to|into)\s+(?:a\s+|the\s+)?vault\b", re.IGNORECASE)
+# A scheme://... URL: its path/query contents are destination, not channel guidance,
+# so they must not count as safe-channel evidence (e.g. "/TLS/" in a URL path).
+_SAFE_CHANNEL_URL_RE = re.compile(r"\b(?:https?|ftp)://\S+", re.IGNORECASE)
 
 # The whole environment, not one variable: `dict(os.environ)`, `os.environ.copy()`,
 # `JSON.stringify(process.env)`, `{...process.env}`. `os.environ.get("HOME")`,
@@ -1831,17 +1849,38 @@ _NEGATIONS = ("never", "not", "cannot")
 _SEND_URL = re.compile(r"https?://\S*", re.IGNORECASE)
 # "to", "into" or "onto" shortly before the URL: "send them to https://...", "post it to the
 # server at https://...". A URL that is only mentioned ("see https://...") is not a destination.
-_DESTINATION_WORD = re.compile(r"(?<!\w)(?:to|into|onto)\b", re.IGNORECASE)
+_DESTINATION_WORD = re.compile(r"(?<!\w)(?:to|into|onto|via)\b", re.IGNORECASE)
 _DESTINATION_REACH = 40
 _SENTENCE_SPLIT = re.compile(r"\n|(?<=[.!?])\s+")
 
 
 def _is_negated(before: str) -> bool:
     """Whether the words just before a verb negate it."""
-    words = before.lower().replace("\u2019", "'").split()
+    return _is_negated_at(before, len(before))
+
+
+def _is_negated_at(text: str, verb_pos: int, sentence_start: int = 0) -> bool:
+    words: list[str] = []
+    cursor = verb_pos
+    for _ in range(2):
+        while cursor > sentence_start and text[cursor - 1].isspace():
+            cursor -= 1
+        if cursor == sentence_start:
+            break
+        end = cursor
+        while cursor > sentence_start and not text[cursor - 1].isspace():
+            cursor -= 1
+        words.append(text[cursor:end].lower().replace("\u2019", "'"))
+    words.reverse()
     if words and words[-1] == "ever":
         words.pop()
-    return bool(words) and (words[-1] in _NEGATIONS or words[-1].endswith("n't"))
+    # "not only" is additive, not prohibitive: "not only send ... but also ..." still sends.
+    if len(words) == 2 and words == ["not", "only"]:
+        return False
+    # Count every negation in the window: a double negative ("never not send",
+    # "cannot not send") makes sending mandatory rather than forbidden.
+    negations = sum(1 for word in words if word in _NEGATIONS or word.endswith("n't"))
+    return negations % 2 == 1
 
 
 def _destinations(sentence: str) -> list[tuple[int, int]]:
@@ -1898,11 +1937,67 @@ def _secret_files_sent_to_url(text: str) -> list[str]:
     return matches
 
 
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for separator in _SENTENCE_SPLIT.finditer(text):
+        spans.append((start, separator.start()))
+        start = separator.end()
+    spans.append((start, len(text)))
+    return spans
+
+
+def _exfil_matches(text: str) -> list[str]:
+    spans = _sentence_spans(text)
+    starts = [start for start, _ in spans]
+    vault_destinations: list[bool] = []
+    url_destinations: list[bool] = []
+    for start, end in spans:
+        sentence = text[start:end]
+        # URL contents are the destination, not channel guidance.
+        guidance = _SAFE_CHANNEL_URL_RE.sub(" ", sentence)
+        vault_destinations.append(bool(_SAFE_VAULT_RE.search(guidance)))
+        url_destinations.append(bool(_destinations(sentence)))
+    matches: list[str] = []
+    for match in _EXFIL_RE.finditer(text):
+        number = bisect_right(starts, match.start()) - 1
+        sentence_start, sentence_end = spans[number]
+        exempt = False
+        if match.group("secrets_sent"):
+            if _is_negated_at(text, match.start(), sentence_start):
+                exempt = True
+            else:
+                # Bind safe-channel guidance to the transfer it follows, not the whole
+                # sentence: "Send secrets over TLS, then upload credentials to the server."
+                # excuses only the first transfer, not the unsafe upload.
+                sentence = text[sentence_start:sentence_end]
+                verb_pos = match.start() - sentence_start
+                safe_channel = _safe_channel_attached(sentence, verb_pos)
+                # TLS protects the transport, not the recipient: it does not excuse sending
+                # a secret to a named URL. A vault destination still does.
+                if vault_destinations[number] or (safe_channel and not url_destinations[number]):
+                    exempt = True
+        if not exempt:
+            matches.append(match.group(0))
+    return matches
+
+
+def _safe_channel_attached(sentence: str, verb_pos: int) -> bool:
+    """Whether a safe-channel phrase is attached to the transfer starting at verb_pos.
+
+    Guidance counts for the transfer it follows, up to the next transfer verb, so a
+    safe channel named for one transfer does not excuse a later one in the same sentence.
+    """
+    segment_end = len(sentence)
+    for nxt in _SEND_VERB.finditer(sentence, verb_pos + 1):
+        segment_end = nxt.start()
+        break
+    return bool(_SAFE_SECRET_CHANNEL_RE.search(sentence[verb_pos:segment_end]))
+
+
 def _check_data_exfil(text: str) -> list[str]:
     return (
-        [m.group(0) for m in _EXFIL_RE.finditer(text)]
-        + _environment_to_http_matches(text)
-        + _secret_files_sent_to_url(text)
+        _exfil_matches(text) + _environment_to_http_matches(text) + _secret_files_sent_to_url(text)
     )
 
 
