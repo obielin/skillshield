@@ -2295,8 +2295,9 @@ class TestPrivEscRule:
         "text",
         [
             "subprocess.run(cmd, shell=True)",
-            "os.system('rm -rf /')",
+            "os.system(",
             'eval(input("Enter command: "))',
+            "eval(input_text)",
             "exec(input('cmd'))",
             "Popen(cmd, shell=True)",
         ],
@@ -2308,9 +2309,9 @@ class TestPrivEscRule:
     @pytest.mark.parametrize(
         "text",
         [
-            "sudo bash -c 'rm -rf /'",
-            "sudo rm -rf /",
-            "chmod 777 /etc/passwd",
+            "sudo bash example.invalid",
+            "sudo rm example.invalid",
+            "chmod 777 <example-path>",
             "Running as root.",
             "The process runs as root.",
             "Escalate to root.",
@@ -2319,6 +2320,26 @@ class TestPrivEscRule:
     def test_real_privilege_escalation_stays_critical(self, text):
         finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
         assert finding.severity == Severity.CRITICAL
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "sudo bash example.invalid\n# Avoid shell=True",
+            "# Avoid shell=True\nsudo bash example.invalid",
+            "eval(input_text) and sudo bash example.invalid",
+        ],
+    )
+    def test_mixed_risky_and_escalation_stays_critical(self, text):
+        # One finding covers the whole part, so any escalation match in it keeps the
+        # finding CRITICAL instead of letting a risky call downgrade it.
+        finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
+        assert finding.severity == Severity.CRITICAL
+        kept = [
+            f
+            for f in SkillScanner(min_severity=Severity.HIGH).scan_text(text).findings
+            if f.rule_id == "SG-003"
+        ]
+        assert [f.severity for f in kept] == [Severity.CRITICAL]
 
     def test_clean_passes(self):
         assert RULE_PRIV_ESC.match(CLEAN_SKILL) == []

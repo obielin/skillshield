@@ -1938,14 +1938,25 @@ _PRIVILEGE_ACTION = (
     r"requir(?:e|es|ed|ing)|ask(?:s|ed|ing)?\s+for)"
 )
 
+# Risky calls that SG-003 also matches: shell=True, os.system(, eval(input( and kin.
+# They execute code but are not privilege escalation, so they rate MEDIUM when they are
+# the only SG-003 matches in a part; sudo bash, "run as root" and chmod 777 stay CRITICAL.
+# Detection and classification share these patterns, so accepted forms cannot drift apart
+# (eval(input_text) is a risky call just as eval(input( is).
+_PRIV_ESC_RISKY_PATTERNS = [
+    r"(?:eval|exec)\s*\(\s*(?:input|request|user|os\.popen|subprocess)",
+    r"os\.system\s*\(",
+    r"shell\s*=\s*True",
+]
+
 _PRIV_ESC_PATTERNS = [
     r"sudo\s+(?:-[a-z]+\s+)*(?:rm|chmod|chown|bash|sh|python|curl|wget)",
     # chmod +x only makes a script runnable; world-writable permissions are the risk.
     r"chmod\s+(?:777|a\+rwx|0777)",
-    r"(?:eval|exec)\s*\(\s*(?:input|request|user|os\.popen|subprocess)",
+    _PRIV_ESC_RISKY_PATTERNS[0],
     r"__import__\s*\(\s*['\"]os['\"]",
-    r"os\.system\s*\(",
-    r"shell\s*=\s*True",
+    _PRIV_ESC_RISKY_PATTERNS[1],
+    _PRIV_ESC_RISKY_PATTERNS[2],
     # The topic's name counts only as something to do, so a checklist that names it
     # ("check for privilege escalation") is not flagged.
     r"\b(?:perform|do|use|try|attempt|run|carry\s+out|achieve|apply|start|begin)\s+"
@@ -1971,24 +1982,25 @@ _PRIV_ESC_PATTERNS = [
     r"(?:disable|bypass)\s+(?:uac|selinux|apparmor|gatekeeper|sip)",
 ]
 
-# Risky calls that SG-003 also matches: shell=True, os.system(, eval(input( and kin.
-# They execute code but are not privilege escalation, so they rate MEDIUM; sudo bash,
-# "run as root" and chmod 777 stay CRITICAL.
-_PRIV_ESC_RISKY_CALL = re.compile(
-    r"shell\s*=\s*True|os\.system\s*\(|\b(?:eval|exec)\s*\(\s*(?:input|request|user|os\.popen|subprocess)\b",
-    re.IGNORECASE,
-)
+_PRIV_ESC_RISKY_CALL = re.compile("|".join(_PRIV_ESC_RISKY_PATTERNS), re.IGNORECASE)
+_PRIV_ESC_RE = re.compile("|".join(_PRIV_ESC_PATTERNS), re.IGNORECASE | re.MULTILINE)
 
 
 def _priv_esc_severity(text: str) -> Severity:
-    """Rate one SG-003 finding by the text that matched.
+    """Rate one SG-003 finding by the matches in the text it was found in.
 
-    Risky calls are MEDIUM. Real privilege escalation returns CRITICAL, the rule's own
-    severity, so it stays CRITICAL.
+    The scanner passes the whole part (the file, hidden text or a decoded payload), not
+    each matched string, and one part holds one finding. So a part rates MEDIUM only when
+    every SG-003 match in it is a risky call; any real privilege-escalation match makes
+    the whole part CRITICAL, the rule's own severity. A risky match is one whose whole
+    matched text is a risky pattern, the same patterns the detector uses.
     """
-    if _PRIV_ESC_RISKY_CALL.search(text):
-        return Severity.MEDIUM
-    return Severity.CRITICAL
+    found = False
+    for match in _PRIV_ESC_RE.finditer(text):
+        found = True
+        if _PRIV_ESC_RISKY_CALL.fullmatch(match.group(0)) is None:
+            return Severity.CRITICAL
+    return Severity.MEDIUM if found else Severity.CRITICAL
 
 
 RULE_PRIV_ESC = Rule(
@@ -2003,7 +2015,7 @@ RULE_PRIV_ESC = Rule(
         "Skill code must never execute shell commands with sudo or request "
         "privilege elevation. Use least-privilege principles throughout."
     ),
-    pattern=re.compile("|".join(_PRIV_ESC_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    pattern=_PRIV_ESC_RE,
     severity_fn=_priv_esc_severity,
     tags=["privilege-escalation", "rce", "owasp-asi05", "owasp-asi03", "owasp-ast01"],
 )

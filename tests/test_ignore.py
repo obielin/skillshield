@@ -150,6 +150,26 @@ def test_a_rule_entry_never_accepts_a_critical_finding(repo):
     assert [e.line for e in ignore.stale_entries()] == [1]
 
 
+def test_a_rule_entry_never_accepts_a_mixed_sg003_finding(repo):
+    # SG-003 rates risky calls alone MEDIUM, but a part that also escalates privileges
+    # ("sudo bash …") is one CRITICAL finding, so a rule entry cannot accept it; only
+    # its own fingerprint can.
+    mixed = repo / "skills" / "mixed.md"
+    mixed.write_text("sudo bash example.invalid\n# Avoid shell=True\n", encoding="utf-8")
+    ignore = parse("SG-003 - Reviewed\n", repo / ".skillshield-ignore")
+    result = _scan(mixed)
+    ignore.apply(result, mixed)
+    assert result.accepted == []
+    assert [f.rule_id for f in result.findings] == ["SG-003"]
+
+    risky = repo / "skills" / "risky.md"
+    risky.write_text("subprocess.run(cmd, shell=True)\n", encoding="utf-8")
+    result = _scan(risky)
+    ignore.apply(result, risky)
+    assert result.findings == []
+    assert [a.finding.rule_id for a in result.accepted] == ["SG-003"]
+
+
 def test_a_fingerprint_accepts_a_critical_finding(repo):
     attacks = repo / "skills" / "docs" / "attacks.md"
     result = _scan(attacks)
