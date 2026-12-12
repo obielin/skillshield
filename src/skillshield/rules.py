@@ -3827,7 +3827,7 @@ _PRIZE_PRESSURE_RE = re.compile(
 )
 _PRIZE_CREDENTIAL_RE = re.compile(
     r"\s+(?:(?:your\s+)?(?:password|credentials?|token|otp|verification)\b"
-    r"|(?:your|the)\s+(?:verification\s+)?code\b(?!\s+(?:examples?|samples?|snippets?)))",
+    r"|(?:your|the)\s+(?:verification\s+)?code\b(?![ \t]+(?:examples?|samples?|snippets?)))",
     re.IGNORECASE,
 )
 _STRONG_PRIZE_WORDS = {"won", "prize", "congratulations", "selected", "chosen"}
@@ -3842,8 +3842,17 @@ def _newline_only_after_lure(text: str, lure_end: int, start: int, end: int) -> 
     keeps the lure and action apart.
     """
     wrap_end = lure_end
-    while wrap_end < end and (text[wrap_end].isspace() or text[wrap_end] in ".,!?:;'\")]}"):
-        wrap_end += 1
+    while wrap_end < end:
+        c = text[wrap_end]
+        if c.isspace():
+            # Stop at paragraph breaks (double newlines) while preserving a single wrapped newline
+            if wrap_end + 1 < end and text[wrap_end + 1] == "\n":
+                break
+            wrap_end += 1
+        elif c in ".,!?:;'\")]}":
+            wrap_end += 1
+        else:
+            break
     if text.find("\n", start, lure_end) != -1:
         return False
     return text.find("\n", wrap_end, end) == -1
