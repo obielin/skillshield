@@ -199,6 +199,18 @@ skillshield scan --installed --format sarif
 
 SkillShield checks the standard skill locations for **Claude Code** (`~/.claude/skills/`, `.claude/skills/`, and `skills/` inside installed plugins under `~/.claude/plugins/`), **Codex** (`~/.agents/skills/`, `.agents/skills/` up to the repository root, `/etc/codex/skills/`, and `~/.codex/skills/`), **OpenCode** (`~/.config/opencode/skills/` and `.opencode/skills/`), and **OpenClaw** (`~/.openclaw/skills/` and `skills/`). Missing folders are skipped quietly, but a folder that exists and cannot be read is reported as `ERROR` so an incomplete scan can never look clean. Symlinked skill folders are followed with cycle protection, while directory symlinks inside a skill that point outside its own folder are skipped and listed (and each skill is capped at 1,000 files); files reachable from more than one location are deduplicated by resolved path. The scan runs fully offline with the same exit codes as a folder scan (`0` clean, `1` CRITICAL or HIGH, `2` unreadable file or folder, or invalid arguments).
 
+It also reads the rule, memory and instruction files those agents load into every session, at the places each agent's own documentation gives:
+
+| Agent | Files |
+|---|---|
+| Any, in the project | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/AGENTS.md`, `AGENTS.override.md` and `.claude/rules/`, in the current folder and each folder above it up to the git root (the current folder alone outside git) |
+| Claude Code | `~/.claude/CLAUDE.md`, `~/.claude/rules/`, the managed `CLAUDE.md` for your system, and auto memory in `~/.claude/projects/<project>/memory/`, `MEMORY.md` included |
+| Codex | `~/.codex/AGENTS.md` and `~/.codex/AGENTS.override.md` |
+| OpenCode | `~/.config/opencode/AGENTS.md` |
+| OpenClaw | `AGENTS.md`, `SOUL.md`, `USER.md`, `IDENTITY.md`, `TOOLS.md`, `MEMORY.md`, `HEARTBEAT.md`, `BOOTSTRAP.md` and `memory/` in `~/.openclaw/workspace` |
+
+A file that is not there is skipped without an error. The report counts these files apart from skills, under **Instruction files**, and the JSON output lists the ones found under `instruction_files`. A file reached two ways, such as `~/.claude/CLAUDE.md` when you run the scan in your home folder, is scanned once.
+
 ## Python
 
 ```python

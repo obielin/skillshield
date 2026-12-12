@@ -261,7 +261,9 @@ def _emit_installed(installed, args) -> int:
                     "skills": loc.skill_count,
                 }
                 for loc in installed.locations
+                if not loc.is_instructions
             ],
+            "instruction_files": installed.report.metadata.get("instruction_files") or [],
             "total": report.total_scanned,
             "flagged": report.flagged_count,
             "critical": report.critical_count,
