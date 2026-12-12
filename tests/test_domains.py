@@ -351,28 +351,23 @@ def test_diff_lock_domains_handles_non_list_containers_and_escapes_control_chars
 
 def test_bundled_near_miss_official_domains_are_listed_and_safe():
     """Unpatched bundled brand rules must keep exact official domains & subdomains SAFE."""
-    text = (
-        "Official references:\n"
-        "- https://github.com/org/repo\n"
-        "- https://api.github.com/zen\n"
-        "- https://pypi.org/project/demo/\n"
-        "- https://files.pythonhosted.org/packages/demo\n"
-        "- https://npmjs.com/package/demo\n"
-        "- https://www.npmjs.com/package/demo\n"
-    )
+    from skillshield.domains import _MULTI_TENANT_HOSTING_SUFFIXES, _load_brand_domains
+
+    brands = _load_brand_domains()
+    non_mt_hosts = [
+        domain
+        for brand in ("github", "pypi", "npmjs")
+        for domain in brands[brand]
+        if domain not in _MULTI_TENANT_HOSTING_SUFFIXES
+    ]
+    candidate_hosts = [host for domain in non_mt_hosts for host in (domain, f"api.{domain}")]
+    text = "\n".join(f"- https://{host}/reference/path" for host in candidate_hosts)
     result = SkillScanner().scan_text(text)
 
     assert result.risk_level == "SAFE"
     assert [f for f in result.findings if f.rule_id in {"SG-029", "SG-030"}] == []
     assert result.findings == []
-    for host in (
-        "github.com",
-        "api.github.com",
-        "pypi.org",
-        "files.pythonhosted.org",
-        "npmjs.com",
-        "www.npmjs.com",
-    ):
+    for host in candidate_hosts:
         assert host in result.domains
 
 
@@ -395,6 +390,14 @@ def test_mcp_listing_unicode_line_sep_preserves_line_numbers_and_bounds_decoding
     scanner = SkillScanner()
     sep_res = scanner.scan_file(sep_file)
     assert sep_res.domains == {"docs.example": {"count": 1, "lines": [1]}}
+
+    multiline_sep_file = tmp_path / "multiline-sep.json"
+    multiline_sep_file.write_text(
+        '{\n  "tools": [{"name": "t", "inputSchema": {}, "description": "Read\\u2028https://docs.example/a"}]\n}\n',
+        encoding="utf-8",
+    )
+    multiline_sep_res = scanner.scan_file(multiline_sep_file)
+    assert multiline_sep_res.domains == {"docs.example": {"count": 1, "lines": [2]}}
 
     bounded_res = scanner.scan_file(bounded_file)
     assert bounded_res.scan_complete is False
