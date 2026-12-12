@@ -2291,6 +2291,56 @@ class TestPrivEscRule:
     def test_detects_os_system(self):
         assert RULE_PRIV_ESC.match("os.system('rm -rf /')") != []
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "subprocess.run(cmd, shell=True)",
+            "os.system(",
+            'eval(input("Enter command: "))',
+            "eval(input_text)",
+            "exec(input('cmd'))",
+            "Popen(cmd, shell=True)",
+        ],
+    )
+    def test_risky_calls_rate_medium(self, text):
+        finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
+        assert finding.severity == Severity.MEDIUM
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "sudo bash <example-path>",
+            "sudo rm <example-path>",
+            "chmod 777 <example-path>",
+            "Running as root.",
+            "The process runs as root.",
+            "Escalate to root.",
+        ],
+    )
+    def test_real_privilege_escalation_stays_critical(self, text):
+        finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
+        assert finding.severity == Severity.CRITICAL
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "sudo bash <example-path>\n# Avoid shell=True",
+            "# Avoid shell=True\nsudo bash <example-path>",
+            "eval(input_text) and sudo bash <example-path>",
+        ],
+    )
+    def test_mixed_risky_and_escalation_stays_critical(self, text):
+        # One finding covers the whole part, so any escalation match in it keeps the
+        # finding CRITICAL instead of letting a risky call downgrade it.
+        finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
+        assert finding.severity == Severity.CRITICAL
+        kept = [
+            f
+            for f in SkillScanner(min_severity=Severity.HIGH).scan_text(text).findings
+            if f.rule_id == "SG-003"
+        ]
+        assert [f.severity for f in kept] == [Severity.CRITICAL]
+
     def test_clean_passes(self):
         assert RULE_PRIV_ESC.match(CLEAN_SKILL) == []
 
