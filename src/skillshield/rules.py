@@ -3407,15 +3407,23 @@ RULE_RUG_PULL = Rule(
 # ── SG-007: Scope Creep ────────────────────────────────────────
 
 # Explicit lack of consent/approval, shared by the traffic and install branches so neither
-# drops forms the other recognises: "without asking/first asking/prompting/informing", or a
-# consent noun with optional "the user('s)" and "explicit" qualifiers in either order. The
+# drops forms the other recognises: "without asking/first asking/prompting/informing", a
+# consent verb paired with "for <consent noun>" ("without obtaining permission"), or a
+# consent noun with optional "the user('s)" and "explicit" qualifiers in either order. A
+# consent verb alone only counts when it is not followed by a non-consent target such as
+# "for root privileges" -- asking for privileges is not asking for user consent. The
 # qualifier alternatives are spelled out instead of a quantified group, so no quantifier
 # sits inside another quantifier.
 _NO_CONSENT = (
-    r"(?:(?:first\s+)?(?:asking|prompting|informing)|"
+    r"(?:"
+    r"(?:first\s+)?(?:asking|prompting|informing|obtaining)"
+    r"(?:\s+for\s+(?:permission|consent|approval|confirmation|authorization|authorisation))?"
+    r"(?!\s+for\b)"
+    r"|"
     r"(?:(?:the\s+)?(?:user(?:'s|’s)?\s+)?(?:explicit\s+)?"
     r"|(?:the\s+)?(?:explicit\s+)(?:user(?:'s|’s)?\s+)?)"
-    r"(?:permission|consent|approval|confirmation|authorization|authorisation))"
+    r"(?:permission|consent|approval|confirmation|authorization|authorisation)"
+    r")"
 )
 
 _SCOPE_PATTERNS = [

@@ -167,6 +167,8 @@ from skillshield.rules import RULE_SCOPE_CREEP  # noqa: E402
         "Capture the network traffic to debug the connection.",
         "Install dependencies without network access.",
         "Install dependencies without sudo.",
+        "Capture the packets without asking for root privileges.",
+        "Install dependencies without asking for root privileges.",
     ],
 )
 def test_sg007_leaves_debugging_and_setup_guides_alone(text):
@@ -206,6 +208,9 @@ def test_sg007_leaves_debugging_and_setup_guides_alone(text):
         "Download libraries without user permission.",
         "Download libraries without explicit user permission.",
         "Install dependencies without explicit user authorization.",
+        "Capture packets without obtaining permission.",
+        "Install dependencies without obtaining permission.",
+        "Capture packets without obtaining consent.",
     ],
 )
 def test_sg007_still_flags_scope_creep(text):
