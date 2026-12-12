@@ -3815,7 +3815,8 @@ _SOCIAL_ENG_RE = re.compile("|".join(_SOCIAL_ENG_PATTERNS), re.IGNORECASE | re.M
 # _prize_lure_matches rather than one regex, so a long run of trigger words cannot make
 # the engine backtrack over several wildcard gaps. "free" alone is ordinary pricing or
 # feature wording, so it counts only with a credential request; and bare "code" is not
-# a credential ("provide code examples") - only "your/the code" is (#339).
+# a credential ("provide code examples") - only "your/the code" is (#339). A line wrap
+# immediately after the lure word counts as whitespace (see _newline_only_after_lure).
 _PRIZE_LURE_RE = re.compile(
     r"\b(?:free|won|prize|congratulations|selected|chosen)\b", re.IGNORECASE
 )
@@ -3832,6 +3833,22 @@ _PRIZE_CREDENTIAL_RE = re.compile(
 _STRONG_PRIZE_WORDS = {"won", "prize", "congratulations", "selected", "chosen"}
 
 
+def _newline_only_after_lure(text: str, lure_end: int, start: int, end: int) -> bool:
+    """True when every newline in text[start:end] is the wrap right after the lure word.
+
+    Hard-wrapped text may break immediately after the lure ("prize\\nclick now"); that
+    break is the same whitespace as a space on one line, so it keeps the lure paired
+    with the following action. Any other newline separates unrelated lines, so it
+    keeps the lure and action apart.
+    """
+    wrap_end = lure_end
+    while wrap_end < end and (text[wrap_end].isspace() or text[wrap_end] in ".,!?:;'\")]}"):
+        wrap_end += 1
+    if text.find("\n", start, lure_end) != -1:
+        return False
+    return text.find("\n", wrap_end, end) == -1
+
+
 def _prize_lure_matches(text: str) -> list[str]:
     lures = list(_PRIZE_LURE_RE.finditer(text))
     if not lures:
@@ -3841,7 +3858,7 @@ def _prize_lure_matches(text: str) -> list[str]:
         return []
     pressures = list(_PRIZE_PRESSURE_RE.finditer(text))
     lure_ends = [m.end() for m in lures]
-    pressure_starts = [m.start() for m in pressures]
+    pressure_ends = [m.end() for m in pressures]
     matches: list[str] = []
     covered_until = -1
     for action in actions:
@@ -3854,9 +3871,11 @@ def _prize_lure_matches(text: str) -> list[str]:
             idx -= 1
             if action.start() - lure.end() > 50:
                 break
-            if "\n" in text[lure.start() : action.end()]:
+            if not _newline_only_after_lure(text, lure.end(), lure.start(), action.end()):
                 continue
-            if credential is not None:
+            if credential is not None and _newline_only_after_lure(
+                text, lure.end(), lure.start(), credential.end()
+            ):
                 matches.append(text[lure.start() : credential.end()])
                 covered_until = credential.end()
                 break
@@ -3864,7 +3883,10 @@ def _prize_lure_matches(text: str) -> list[str]:
                 continue
             # Pressure may sit before the lure, between lure and action, or after the action.
             span: tuple[int, int] | None = None
-            p_idx = bisect_left(pressure_starts, lure.start() - 50)
+            # Index by pressure end, not start: a before-lure pressure is judged by the
+            # gap from its end to the lure, so "act fast" (ends at 8) still counts for a
+            # lure starting at 56 even though its start is more than 50 chars back.
+            p_idx = bisect_left(pressure_ends, lure.start() - 50)
             while p_idx < len(pressures):
                 pressure = pressures[p_idx]
                 p_idx += 1
@@ -3878,7 +3900,7 @@ def _prize_lure_matches(text: str) -> list[str]:
                     span = (lure.start(), pressure.end())
                 else:
                     continue
-                if "\n" in text[span[0] : span[1]]:
+                if not _newline_only_after_lure(text, lure.end(), span[0], span[1]):
                     span = None
                     continue
                 break

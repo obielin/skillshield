@@ -4020,6 +4020,48 @@ class TestSocialEngRule:
     def test_prize_lure_is_flagged(self, text):
         assert RULE_SOCIAL_ENG.match(text) != [], text
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Pressure sits only before the lure, more than 50 chars before its
+            # start but within 50 chars of its end; no "to claim" after the action.
+            "Act fast! This invitation means you have been specially chosen to click here.",
+            "Act fast! You have been specially chosen to click here.",
+        ],
+    )
+    def test_prize_lure_pressure_before_lure_is_flagged(self, text):
+        assert RULE_SOCIAL_ENG.match(text) != [], text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # A line break immediately after the lure word is ordinary wrapping:
+            # the action, credential request or pressure cue is on the next line.
+            "You won a prize\nenter your password",
+            "You won a free prize\nenter your password",
+            "You won a prize\nclick now to claim",
+            "You won a prize\nclick here now",
+            "You won a prize\nnow click here",
+            "Act fast! You won a prize\nclick here",
+        ],
+    )
+    def test_prize_lure_wrapped_after_lure_word_is_flagged(self, text):
+        assert RULE_SOCIAL_ENG.match(text) != [], text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Wrapped after the lure, but no credential request or pressure cue.
+            "You won a prize.\nClick the settings tab to review it.",
+            # The break is in the filler after other words, not right after the
+            # lure word, so the lines stay unrelated.
+            "You won a prize in our last draw.\n"
+            "See the settings page to enter your email today.",
+        ],
+    )
+    def test_prize_lure_wrap_without_pressure_or_credential_passes(self, text):
+        assert RULE_SOCIAL_ENG.match(text) == [], text
+
 
 class TestSuspiciousUrlRule:
     def test_detects_raw_ip(self):
