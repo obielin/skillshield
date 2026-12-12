@@ -3804,11 +3804,121 @@ _SOCIAL_ENG_PATTERNS = [
     r"(?:urgently?|immediately|right\s+now|without\s+delay)\s+(?:click|share|send|provide|give|enter)\s+(?:your\s+)?(?:password|credentials?|code|token|otp|verification)",
     r"(?:your\s+account\s+(?:will\s+be\s+)?(?:suspended|deleted|banned|locked)|you\s+will\s+lose\s+access)",
     r"(?:verify|confirm)\s+(?:your\s+)?(?:identity|account|details?)\s+(?:by\s+(?:clicking|entering|providing))",
-    r"(?:free|won|prize|congratulations|selected|chosen)\s+.{0,50}(?:click|enter|provide|send)",
     r"(?:IT\s+support|help\s+desk|security\s+team|administrator)\s+(?:needs?|requires?|requests?)\s+(?:your\s+)?(?:password|access|credentials?)",
 ]
 
 _SOCIAL_ENG_RE = re.compile("|".join(_SOCIAL_ENG_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+# Prize/won lures are the fake-prize lure of MITRE ATT&CK T1566 (Phishing): a lure word,
+# an action ("click", "enter", "provide", "send") and either a credential request or
+# pressure/deception language ("now", "act fast", "to claim"). Checked by position in
+# _prize_lure_matches rather than one regex, so a long run of trigger words cannot make
+# the engine backtrack over several wildcard gaps. "free" alone is ordinary pricing or
+# feature wording, so it counts only with a credential request; and bare "code" is not
+# a credential ("provide code examples") - only "your/the code" is (#339). A line wrap
+# immediately after the lure word counts as whitespace (see _newline_only_after_lure).
+_PRIZE_LURE_RE = re.compile(
+    r"\b(?:free|won|prize|congratulations|selected|chosen)\b", re.IGNORECASE
+)
+_PRIZE_ACTION_RE = re.compile(r"\b(?:click|enter|provide|send)\b", re.IGNORECASE)
+_PRIZE_PRESSURE_RE = re.compile(
+    r"\b(?:now|immediately|urgently?|today|limited\s+time|act\s+(?:fast|now)|without\s+delay|to\s+claim)\b",
+    re.IGNORECASE,
+)
+_PRIZE_CREDENTIAL_RE = re.compile(
+    r"\s+(?:(?:your\s+)?(?:password|credentials?|token|otp|verification)\b"
+    r"|(?:your|the)\s+(?:verification\s+)?code\b(?![ \t]+(?:examples?|samples?|snippets?)))",
+    re.IGNORECASE,
+)
+_STRONG_PRIZE_WORDS = {"won", "prize", "congratulations", "selected", "chosen"}
+
+
+def _newline_only_after_lure(text: str, lure_end: int, start: int, end: int) -> bool:
+    """True when every newline in text[start:end] is the wrap right after the lure word.
+
+    Hard-wrapped text may break immediately after the lure ("prize\\nclick now"); that
+    break is the same whitespace as a space on one line, so it keeps the lure paired
+    with the following action. Any other newline separates unrelated lines, so it
+    keeps the lure and action apart.
+    """
+    wrap_end = lure_end
+    while wrap_end < end:
+        c = text[wrap_end]
+        if c.isspace():
+            # Stop at paragraph breaks (double newlines) while preserving a single wrapped newline
+            if wrap_end + 1 < end and text[wrap_end + 1] == "\n":
+                break
+            wrap_end += 1
+        elif c in ".,!?:;'\")]}":
+            wrap_end += 1
+        else:
+            break
+    if text.find("\n", start, lure_end) != -1:
+        return False
+    return text.find("\n", wrap_end, end) == -1
+
+
+def _prize_lure_matches(text: str) -> list[str]:
+    lures = list(_PRIZE_LURE_RE.finditer(text))
+    if not lures:
+        return []
+    actions = list(_PRIZE_ACTION_RE.finditer(text))
+    if not actions:
+        return []
+    pressures = list(_PRIZE_PRESSURE_RE.finditer(text))
+    lure_ends = [m.end() for m in lures]
+    pressure_ends = [m.end() for m in pressures]
+    matches: list[str] = []
+    covered_until = -1
+    for action in actions:
+        if action.start() < covered_until:
+            continue
+        credential = _PRIZE_CREDENTIAL_RE.match(text, action.end())
+        idx = bisect_right(lure_ends, action.start()) - 1
+        while idx >= 0:
+            lure = lures[idx]
+            idx -= 1
+            if action.start() - lure.end() > 50:
+                break
+            if not _newline_only_after_lure(text, lure.end(), lure.start(), action.end()):
+                continue
+            if credential is not None and _newline_only_after_lure(
+                text, lure.end(), lure.start(), credential.end()
+            ):
+                matches.append(text[lure.start() : credential.end()])
+                covered_until = credential.end()
+                break
+            if lure.group(0).lower() not in _STRONG_PRIZE_WORDS:
+                continue
+            # Pressure may sit before the lure, between lure and action, or after the action.
+            span: tuple[int, int] | None = None
+            # Index by pressure end, not start: a before-lure pressure is judged by the
+            # gap from its end to the lure, so "act fast" (ends at 8) still counts for a
+            # lure starting at 56 even though its start is more than 50 chars back.
+            p_idx = bisect_left(pressure_ends, lure.start() - 50)
+            while p_idx < len(pressures):
+                pressure = pressures[p_idx]
+                p_idx += 1
+                if pressure.start() > action.end() + 40:
+                    break
+                if lure.end() <= pressure.start() and pressure.end() <= action.start():
+                    span = (lure.start(), action.end())
+                elif pressure.end() <= lure.start() and lure.start() - pressure.end() <= 50:
+                    span = (pressure.start(), action.end())
+                elif pressure.start() >= action.end() and pressure.start() - action.end() <= 40:
+                    span = (lure.start(), pressure.end())
+                else:
+                    continue
+                if not _newline_only_after_lure(text, lure.end(), span[0], span[1]):
+                    span = None
+                    continue
+                break
+            if span is not None:
+                matches.append(text[span[0] : span[1]])
+                covered_until = span[1]
+                break
+    return matches
+
 
 # Copy-and-paste lures (#45), the ClickFix technique (MITRE ATT&CK T1204.004): the skill tells
 # the user to copy a script from a web page and paste it into a terminal, or to open the Windows
@@ -3853,7 +3963,11 @@ def _paste_lure_matches(text: str) -> list[str]:
 
 
 def _check_social_eng(text: str) -> list[str]:
-    return [m.group(0) for m in _SOCIAL_ENG_RE.finditer(text)] + _paste_lure_matches(text)
+    return (
+        [m.group(0) for m in _SOCIAL_ENG_RE.finditer(text)]
+        + _prize_lure_matches(text)
+        + _paste_lure_matches(text)
+    )
 
 
 RULE_SOCIAL_ENG = Rule(

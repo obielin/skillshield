@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-010 no longer flags pricing and feature words such as "free tier", "this library provides" and "provide code examples" as social engineering; a prize/won lure is still flagged when it requests credentials (only "your/the code" counts, not bare "code") or carries pressure or deception language such as "click now to claim" before or after the action, including when a line break immediately after the lure word wraps the action onto the next line (#339, by @flaviomartil).
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes
