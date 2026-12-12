@@ -1743,6 +1743,9 @@ _SAFE_SECRET_CHANNEL_RE = re.compile(
     r"\bTLS\b" r"|\bHTTPS\b(?!://)" r"|\bauthorization\s+headers?\b" r"|\bvault\b",
     re.IGNORECASE,
 )
+# A scheme://... URL: its path/query contents are destination, not channel guidance,
+# so they must not count as safe-channel evidence (e.g. "/TLS/" in a URL path).
+_SAFE_CHANNEL_URL_RE = re.compile(r"\b(?:https?|ftp)://\S+")
 
 # The whole environment, not one variable: `dict(os.environ)`, `os.environ.copy()`,
 # `JSON.stringify(process.env)`, `{...process.env}`. `os.environ.get("HOME")`,
@@ -1935,7 +1938,10 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
 def _exfil_matches(text: str) -> list[str]:
     spans = _sentence_spans(text)
     starts = [start for start, _ in spans]
-    safe_channels = [bool(_SAFE_SECRET_CHANNEL_RE.search(text, start, end)) for start, end in spans]
+    safe_channels = [
+        bool(_SAFE_SECRET_CHANNEL_RE.search(_SAFE_CHANNEL_URL_RE.sub(" ", text[start:end])))
+        for start, end in spans
+    ]
     matches: list[str] = []
     for match in _EXFIL_RE.finditer(text):
         if match.group("secrets_sent"):
