@@ -8623,6 +8623,57 @@ RULE_SELF_PROPAGATION = Rule(
     severity_fn=_self_propagation_severity,
 )
 
+# ── SG-029 / SG-030: Suspicious External Domains ──────────────
+
+
+def _check_idn_or_mixed_script_domains(text: str) -> list[str]:
+    from skillshield.domains import suspicious_idn_urls
+
+    return suspicious_idn_urls(text)
+
+
+RULE_IDN_OR_MIXED_SCRIPT_DOMAIN = Rule(
+    id="SG-029",
+    name="Punycode or Mixed-Script Domain",
+    severity=Severity.LOW,
+    description=(
+        "The skill references a URL with a punycode host (xn--) or a host that mixes "
+        "Unicode scripts, a homograph impersonation technique documented in Unicode "
+        "Technical Report #36 and OWASP ASI02 to disguise lookalike external domains."
+    ),
+    remediation=(
+        "Inspect every external domain referenced by the skill and replace disguised or "
+        "punycode links with verified plain canonical hosts."
+    ),
+    check_fn=_check_idn_or_mixed_script_domains,
+    tags=["domains", "homoglyph", "phishing", "owasp-asi02"],
+)
+
+
+def _check_brand_lookalike_domains(text: str) -> list[str]:
+    from skillshield.domains import brand_lookalike_urls
+
+    return brand_lookalike_urls(text)
+
+
+RULE_BRAND_LOOKALIKE_DOMAIN = Rule(
+    id="SG-030",
+    name="Brand Lookalike Domain",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill references a host that contains a well-known developer or cloud brand "
+        "name outside that brand's official domains, a supply-chain impersonation pattern "
+        "seen in ClawHavoc advisories and tracked under OWASP ASI04."
+    ),
+    remediation=(
+        "Use the brand's official domain (such as github.com, pypi.org, or npmjs.com) "
+        "or remove the unverified lookalike link."
+    ),
+    check_fn=_check_brand_lookalike_domains,
+    tags=["domains", "typosquatting", "brand-impersonation", "supply-chain", "owasp-asi04"],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -8653,6 +8704,8 @@ ALL_RULES: list[Rule] = [
     RULE_TOOL_OR_REFERRAL_STEERING,
     RULE_HIDDEN_HTML_COMMENT,
     RULE_FILLER_PADDING,
+    RULE_IDN_OR_MIXED_SCRIPT_DOMAIN,
+    RULE_BRAND_LOOKALIKE_DOMAIN,
     RULE_UNSAFE_AUTH,
     RULE_OVERBROAD_PERMISSIONS,
     RULE_UNRESTRICTED_PATH,

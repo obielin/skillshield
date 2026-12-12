@@ -193,9 +193,20 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
     print()
 
 
+def _print_domains(results, indent: str = "  ") -> None:
+    from skillshield.domains import aggregate_domains, format_domains_text
+    from skillshield.rules import _escape_control_characters as shown
+
+    for line in format_domains_text(aggregate_domains(results), escape_fn=shown, indent=indent):
+        print(line)
+
+
 def _emit_batch(report, args, source: str | None = None) -> int:
     """Render a batch report and return its exit code; ``source`` is a GitHub URL note."""
+    list_domains = getattr(args, "list_domains", False)
     if args.format == "json":
+        from skillshield.domains import aggregate_domains
+
         out = {
             "total": report.total_scanned,
             "flagged": report.flagged_count,
@@ -226,6 +237,8 @@ def _emit_batch(report, args, source: str | None = None) -> int:
                 for r in report.results
             ],
         }
+        if list_domains:
+            out["external_domains"] = aggregate_domains(report.results)
         if source:
             out["source"] = source
         print(json.dumps(out, indent=2))
@@ -246,13 +259,19 @@ def _emit_batch(report, args, source: str | None = None) -> int:
             getattr(args, "ignore_name", ".skillshield-ignore"),
             getattr(args, "verbose", False),
         )
+        if list_domains:
+            _print_domains(report.results)
+            print()
     return decide(report.results, [], FAIL_ON[getattr(args, "fail_on", "high")])
 
 
 def _emit_installed(installed, args) -> int:
     """Render an installed-skills scan report and return its exit code."""
     report = installed.report
+    list_domains = getattr(args, "list_domains", False)
     if args.format == "json":
+        from skillshield.domains import aggregate_domains
+
         out = {
             "locations": [
                 {
@@ -295,6 +314,8 @@ def _emit_installed(installed, args) -> int:
                 for r in report.results
             ],
         }
+        if list_domains:
+            out["external_domains"] = aggregate_domains(report.results)
         print(json.dumps(out, indent=2))
     elif args.format == "sarif":
         from skillshield.sarif import report_to_sarif
@@ -306,13 +327,19 @@ def _emit_installed(installed, args) -> int:
         no_color = getattr(args, "no_color", False)
         color_fn = (lambda text, level: text) if no_color else _color
         print(format_installed_text(installed, verbose=args.verbose, color_fn=color_fn))
+        if list_domains:
+            _print_domains(report.results)
+            print()
 
     return decide(report.results, [], FAIL_ON[getattr(args, "fail_on", "high")])
 
 
 def _emit_single(results, args, source: str | None = None) -> int:
     """Render a single result and return its exit code; ``source`` is a GitHub URL note."""
+    list_domains = getattr(args, "list_domains", False)
     if args.format == "json":
+        from skillshield.domains import aggregate_domains
+
         out = {
             "skill": results[0].skill_name,
             "risk_level": results[0].risk_level,
@@ -334,6 +361,8 @@ def _emit_single(results, args, source: str | None = None) -> int:
             ],
             **({"accepted": _accepted_json(results[0])} if results[0].accepted else {}),
         }
+        if list_domains:
+            out["external_domains"] = aggregate_domains(results)
         if source:
             out["source"] = source
         print(json.dumps(out, indent=2))
@@ -355,6 +384,9 @@ def _emit_single(results, args, source: str | None = None) -> int:
             getattr(args, "ignore_name", ".skillshield-ignore"),
             getattr(args, "verbose", False),
         )
+        if list_domains:
+            _print_domains(results)
+            print()
     return decide(results, [], FAIL_ON[getattr(args, "fail_on", "high")])
 
 
@@ -582,7 +614,14 @@ def cmd_check(args) -> int:
 
 
 def cmd_lock(args) -> int:
-    from skillshield.lock import LockError, build_lock, find_skills, write_lock
+    from skillshield.lock import (
+        LockError,
+        build_lock,
+        diff_lock_domains,
+        find_skills,
+        read_lock,
+        write_lock,
+    )
 
     target = Path(args.target)
     lock_file = Path(args.output)
@@ -609,14 +648,30 @@ def cmd_lock(args) -> int:
             )
             return 2
         folders = frozenset(skills) if args.folder else frozenset()
-        write_lock(build_lock(skills, lock_file, folders), lock_file)
+        try:
+            previous = read_lock(lock_file)
+        except LockError:
+            previous = None
+        new_lock = build_lock(skills, lock_file, folders)
+        domain_changes = diff_lock_domains(previous, new_lock)
+        write_lock(new_lock, lock_file)
     except (LockError, OSError) as exc:
         print(f"Error: {exc}")
         return 2
+    from skillshield.rules import _escape_control_characters as shown
+
     if args.folder:
-        print(f"Locked the folder {args.target} in {lock_file}")
+        print(f"Locked the folder {shown(args.target)} in {lock_file}")
     else:
         print(f"Locked {len(skills)} skill(s) in {lock_file}")
+    for skill_key, diff in domain_changes.items():
+        safe_skill = shown(skill_key)
+        if diff["added"]:
+            added = ", ".join(shown(d) for d in diff["added"])
+            print(f"  {safe_skill}: domains added: {added}")
+        if diff["removed"]:
+            removed = ", ".join(shown(d) for d in diff["removed"])
+            print(f"  {safe_skill}: domains removed: {removed}")
     return 0
 
 
@@ -779,6 +834,11 @@ Examples:
         "--show-accepted",
         action="store_true",
         help="List the accepted findings and the reason for each",
+    )
+    p_scan.add_argument(
+        "--list-domains",
+        action="store_true",
+        help="List external domains referenced by scanned skills",
     )
     p_scan.set_defaults(func=cmd_scan)
 

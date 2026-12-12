@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from skillshield.domains import extract_domains
 from skillshield.mcp import ListingError, ToolListing, parse_listing
 from skillshield.models import BatchScanReport, Finding, SkillScanResult
 from skillshield.rules import (
@@ -515,6 +516,66 @@ def _decode_base64_payloads(
     return decoded_payloads, "; ".join(skipped)
 
 
+_JSON_STRING_TOKEN_RE = re.compile(r'"(?:[^"\\\r\n]|\\.)*"')
+_INVISIBLE_URL_SEPS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+_DECODED_LINE_SEPS = dict.fromkeys(map(ord, '"\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029'), " ")
+_MAX_LISTING_URL_TOKEN_CHARS = 8192
+_MAX_LISTING_URL_DECODE_CHARS = 131_072
+_LISTING_URL_DECODE_WARNING = (
+    "an escaped string in the listing exceeded the domain-decoding size budget "
+    "and was not fully inspected"
+)
+
+
+def _decode_escaped_json_urls_on_line(line: str, remaining_budget: int) -> tuple[str, int, bool]:
+    if "\\" not in line:
+        return line, remaining_budget, False
+
+    truncated = False
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal remaining_budget, truncated
+        raw = match.group(0)
+        if "\\" not in raw:
+            return raw
+        if len(raw) > _MAX_LISTING_URL_TOKEN_CHARS or len(raw) > remaining_budget:
+            truncated = True
+            return raw
+        remaining_budget -= len(raw)
+        try:
+            decoded = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(decoded, str):
+            return raw
+        cleaned = decoded.translate(_INVISIBLE_URL_SEPS).translate(_DECODED_LINE_SEPS)
+        return f'"{cleaned}"'
+
+    return _JSON_STRING_TOKEN_RE.sub(_replace, line), remaining_budget, truncated
+
+
+def _append_warning(existing: str, extra: str) -> str:
+    if not extra or extra in existing:
+        return existing
+    return f"{existing}; {extra}" if existing else extra
+
+
+def _extract_listing_domains(text: str, listing: ToolListing | None):
+    if listing is None or "\\" not in text:
+        return extract_domains(text), ""
+    remaining_budget = _MAX_LISTING_URL_DECODE_CHARS
+    truncated = False
+    decoded_lines: list[str] = []
+    for line in text.split("\n"):
+        decoded_line, remaining_budget, line_truncated = _decode_escaped_json_urls_on_line(
+            line, remaining_budget
+        )
+        decoded_lines.append(decoded_line)
+        truncated = truncated or line_truncated
+    warning = _LISTING_URL_DECODE_WARNING if truncated else ""
+    return extract_domains("\n".join(decoded_lines)), warning
+
+
 class SkillScanner:
     """
     Scan AI agent skills for security vulnerabilities.
@@ -721,6 +782,9 @@ class SkillScanner:
                 )
             )
 
+        domains, domain_warning = _extract_listing_domains(text, listing)
+        scan_warning = _append_warning(scan_warning, domain_warning)
+
         if listing is not None:
             # JSON strings have already been decoded by the listing parser. Scan each
             # string on its own so neighbouring fields cannot combine into an instruction.
@@ -772,9 +836,10 @@ class SkillScanner:
                 )
             ]
             if any(not complete for complete in schema_walks.values()):
-                scan_warning = scan_warning or (
+                scan_warning = _append_warning(
+                    scan_warning,
                     "an MCP tool's input schema was too large to read in full; "
-                    "property names past the limit were not checked"
+                    "property names past the limit were not checked",
                 )
             surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
             for label, line, values in surfaces:
@@ -799,7 +864,7 @@ class SkillScanner:
                             )
                             field_results[readable] = field_result
                         if not field_result.scan_complete:
-                            scan_warning = scan_warning or field_result.scan_warning
+                            scan_warning = _append_warning(scan_warning, field_result.scan_warning)
                         for hit in field_result.findings:
                             _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
                             snippets.extend(s for s in hit.snippets if s not in snippets)
@@ -840,6 +905,7 @@ class SkillScanner:
             char_count=len(text),
             scan_complete=not scan_warning,
             scan_warning=scan_warning,
+            domains=domains,
         )
 
     def scan_file(self, path: str | Path, encoding: str = "utf-8") -> SkillScanResult:

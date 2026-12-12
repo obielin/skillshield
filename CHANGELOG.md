@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- External domain inventory (`--list-domains` on `skillshield scan` in text and JSON outputs), lock-file domain tracking (`domains` per skill in `skillshield.lock` with added/removed reporting on re-lock), SG-029 (Punycode or Mixed-Script Domain, LOW), and SG-030 (Brand Lookalike Domain, MEDIUM) (#250, by @Aaryanvyas).
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes

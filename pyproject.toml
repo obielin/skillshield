@@ -68,4 +68,4 @@ select = ["E", "F", "I"]
 ignore = ["E501"]
 
 [tool.setuptools.package-data]
-skillshield = ["data/*.txt"]
+skillshield = ["data/*.txt", "data/*.json"]
