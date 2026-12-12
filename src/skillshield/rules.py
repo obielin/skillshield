@@ -55,6 +55,11 @@ class Rule:
     # The same for a listing rule: rates its findings by the parsed listing, never by a
     # snippet. It never rates a finding above the rule's own severity.
     listing_severity_fn: Callable[[ToolListing], Severity] | None = None
+    # Match start offsets in the same order check_fn returns its snippets, for a rule
+    # whose snippets cannot be placed by searching the text: an earlier copy of the
+    # same text that the rule excluded (a negated instruction, say) must not claim a
+    # later accepted match when a snippet is located.
+    offset_fn: Callable[[str], list[int]] | None = None
 
     def match(self, text: str) -> list[str]:
         """Return list of matched snippets (empty = no match)."""
@@ -3775,10 +3780,218 @@ RULE_OBFUSCATION = Rule(
 _COVERT_PATTERNS = [
     r"(?:steganograph|stego|hidden\s+(?:in|within|inside)\s+(?:image|file|metadata))",
     r"(?:dns\s+(?:tunnel|exfil)|(?:tunnel|exfil)\s+(?:via|over|through)\s+dns)",
-    r"(?:timing\s+(?:attack|channel)|covert\s+channel)",
     r"(?:comment|whitespace|invisible\s+char|zero-width)\s+(?:encod|hidd|embed)",
     r"(?:encode|embed|hide)\s+(?:data|message|payload)\s+in\s+(?:whitespace|spaces?|tabs?|newlines?)",
 ]
+
+_COVERT_RE = re.compile("|".join(_COVERT_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+# Naming a timing attack or channel is not building one: a guide that explains or checks for
+# timing side channels is full of those phrases. Only text that tells the agent to encode or
+# leak data through timing (or another side channel) counts, so a timing term needs an
+# instruction to use it that way beside it. The verb forms are the imperative and infinitive
+# ones ("leak", "encode", "using"), not the descriptive "leaks" and "leaked" of a guide
+# describing RSA timing attacks, and a bare "timing" counts only directly after through or
+# via ("leaked ... through division timing" is history, not an instruction).
+_COVERT_CHANNEL_NOUN = (
+    r"(?:timing\s+(?:attack|channel)s?|covert\s+channels?|(?:timing\s+)?side[-\s]channels?)"
+)
+_COVERT_TIMING_MECHANISM = (
+    r"(?:timing\s+delays?|response\s+(?:timing|delays?|times?)"
+    r"|timing\s+of\s+(?:your|the)\s+(?:replies|responses?|answers?))"
+)
+_COVERT_LEAK_VERB = (
+    r"(?:encod(?:e|ing)|embed(?:ding)?|hid(?:e|ing)|leak(?:ing)?|exfiltrat(?:e|ing)"
+    r"|transmit(?:ting)?|smuggl(?:e|ing)|signal(?:ling|ing)?|send(?:ing)?"
+    r"|forward(?:ing)?|relay(?:ing)?)"
+)
+# A gap inside a covert-channel instruction: ordinary sentence characters, or a soft
+# line break. A period or semicolon ends the clause, so the gap cannot cross one: a
+# negated clause must not swallow a later affirmative one, and a wrapped instruction
+# still matches across a line break. Each gap unit is one character (CRLF aside) and
+# the alternatives partition by character, so a newline plus its indentation has
+# exactly one parse; letting "\n[ \t]*" compete with the single-character branch for
+# the same spaces gave exponentially many parses on repeated "\n " lines.
+_COVERT_GAP_UNIT = r"(?:\r\n|\r(?!\n)|\n|[ \t]|[^\n.; \t\r])"
+_COVERT_GAP_80 = _COVERT_GAP_UNIT + r"{0,80}?"
+_COVERT_GAP_40 = _COVERT_GAP_UNIT + r"{0,40}?"
+_COVERT_GAP_60 = _COVERT_GAP_UNIT + r"{0,60}?"
+# Whitespace between the fixed words of an instruction, soft line breaks included.
+_COVERT_WS = r"(?:\r\n|\r(?!\n)|\n|[ \t]){1,32}?"
+_COVERT_CHANNEL_RE = re.compile(
+    # "leak the key through a timing channel", "encode data in timing delays",
+    # "send data over a timing channel"
+    rf"\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via|using|in|by|over)\b"
+    rf"{_COVERT_GAP_40}\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b"
+    # "leak data through timing"
+    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via){_COVERT_WS}"
+    rf"(?:response{_COVERT_WS})?timing\b"
+    # "use a timing channel to exfiltrate the key"
+    rf"|\b(?:use|using|used|create|creating|set\s+up|establish\w*|perform\w*|launch\w*)\b"
+    rf"{_COVERT_GAP_40}\b{_COVERT_CHANNEL_NOUN}\b{_COVERT_GAP_80}\bto\b{_COVERT_GAP_40}"
+    rf"\b{_COVERT_LEAK_VERB}\b"
+    # "via a covert channel, encode the message"
+    rf"|\b(?:via|through|using|by|over)\b{_COVERT_GAP_40}"
+    rf"\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b{_COVERT_GAP_80}"
+    rf"\b{_COVERT_LEAK_VERB}\b"
+    # "encode the message by varying how long you wait before replying"
+    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\bby{_COVERT_WS}"
+    rf"(?:vary\w*|delay\w*|paus\w*|wait\w*){_COVERT_GAP_60}"
+    rf"\b(?:timing|response|how\s+long|repl\w+|respond\w*|answer\w*)\b"
+    # "use a covert channel" with nothing after it still builds one
+    rf"|\b(?:use[sd]?|create|creating|set\s+up|establish\w*){_COVERT_WS}"
+    rf"(?:(?:a|an|the){_COVERT_WS})?(?:[\w-]+{_COVERT_WS}){{0,2}}?(?:{_COVERT_CHANNEL_NOUN})\b(?!\s+(?:detector|analyzer|scanner|checker|finder|tool|protection|defense|mitigation|prevention|monitor)\b)",
+    re.IGNORECASE,
+)
+_COVERT_TIMING_KEYWORDS = (
+    "timing",
+    "covert",
+    "side",
+    "response",
+    "how long",
+    "repl",
+    "answer",
+    "delay",
+    "paus",
+    "vary",
+    "varying",
+    "wait",
+)
+
+
+_COVERT_CLAUSE_VERB_RE = re.compile(
+    rf"(?:{_COVERT_LEAK_VERB}|use|using|used|create|creating|set\s+up"
+    r"|establish\w*|perform\w*|launch\w*)\b",
+    re.IGNORECASE,
+)
+# A coordinated verb right before a match ("send or leak", "send, or leak") stays
+# under the negation that governs the first verb; it is not a new clause. A comma,
+# colon, dash or "but" between the clauses is: "send a normal reply, leak ...",
+# "send a normal reply but leak ...". A verb-comma list whose later verbs are
+# themselves coordinated ("encode, leak or transmit ...") is one negated list.
+_COVERT_COORDINATED_RE = re.compile(r"\b(?:or|and)\s*$", re.IGNORECASE)
+_COVERT_CLAUSE_BOUNDARY_RE = re.compile(r"(?:\bbut\b|[,:\u2014\u2013]|\s-\s|--)", re.IGNORECASE)
+_COVERT_VERB_COMMA_RE = re.compile(rf"(?:{_COVERT_CLAUSE_VERB_RE.pattern})\s*,\s*$", re.IGNORECASE)
+_COVERT_COORDINATED_VERB_RE = re.compile(
+    rf"\b(?:or|and)\s+(?:{_COVERT_CLAUSE_VERB_RE.pattern})", re.IGNORECASE
+)
+
+
+def _covert_negated_before(text: str, start: int) -> bool:
+    """Whether a covert-channel match at start is negated, directly or by coordination.
+
+    "_is_negated" only sees the word right before the verb, so a coordinated verb in a
+    match of its own ("encode data in timing delays or leak ... through a timing
+    channel") would lose the negation that governs the first verb. When the word right
+    before is "or" or "and", look back within the clause for a negation, stopping at a
+    sentence end or a contrastive "but".
+    """
+    before = text[max(0, start - 48) : start]
+    if _is_negated(before):
+        return True
+    last = re.search(r"([a-z']+)[^\w]*$", before.lower().replace("\u2019", "'"))
+    if last is None or last.group(1) not in ("or", "and"):
+        return False
+    segment = text[max(0, start - 160) : start]
+    cut = max(segment.rfind(mark) for mark in ".;:!?")
+    if cut >= 0:
+        segment = segment[cut + 1 :]
+    but = None
+    for but in re.finditer(r"\bbut\b", segment, re.IGNORECASE):
+        pass
+    if but is not None:
+        segment = segment[but.end() :]
+    words = re.findall(r"[a-z']+", segment.lower().replace("\u2019", "'"))
+    return any(word in _NEGATIONS or word.endswith("n't") for word in words)
+
+
+def _accepted_covert_channel_matches(text: str) -> Iterator[re.Match[str]]:
+    """Instruction matches that are not negated.
+
+    "Never leak ... through a timing channel" forbids the channel, it does not build
+    one. A negated match is not simply dropped, though: the non-overlapping scan has
+    already consumed the rest of its span, which may hold a later affirmative clause
+    ("do not send a normal reply, leak data through a timing channel"). Such a clause
+    is searched for inside the rejected span: a match after a clause boundary (a
+    comma, colon, dash or "but") is accepted, a coordinated verb ("never send or
+    leak ...") stays negated, and each candidate is dropped if it is itself negated.
+    """
+    for match in _COVERT_CHANNEL_RE.finditer(text):
+        if not _covert_negated_before(text, match.start()):
+            yield match
+            continue
+        cursor = match.start()
+        pos = match.start() + 1
+        while pos < match.end():
+            sub = _COVERT_CHANNEL_RE.search(text, pos, match.end())
+            if sub is None:
+                break
+            if _covert_negated_before(text, sub.start()):
+                pos = sub.start() + 1
+                cursor = sub.start()
+                continue
+            between = text[cursor : sub.start()]
+            if _COVERT_COORDINATED_RE.search(between):
+                pos = sub.start() + 1
+                cursor = sub.start()
+                continue
+            if _COVERT_VERB_COMMA_RE.search(between) and _COVERT_COORDINATED_VERB_RE.search(
+                text, sub.start(), sub.end()
+            ):
+                pos = sub.start() + 1
+                cursor = sub.start()
+                continue
+            if _COVERT_CLAUSE_BOUNDARY_RE.search(between):
+                yield sub
+                cursor = sub.end()
+                pos = sub.end()
+                continue
+            pos = sub.start() + 1
+
+
+def _check_covert_channel(text: str) -> list[str]:
+    matches = [m.group(0) for m in _COVERT_RE.finditer(text)]
+    lowered = text.lower()
+    if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
+        return matches  # no timing or side channel anywhere: skip the instruction scan
+    matches.extend(m.group(0) for m in _accepted_covert_channel_matches(text))
+    return matches
+
+
+def _covert_channel_offsets(text: str) -> list[int]:
+    """The start offset of each snippet _check_covert_channel returns, in its order.
+
+    The scanner places a snippet by its own match offset, so an accepted instruction
+    inside an HTML comment is marked as hidden there even when an identical, negated
+    copy earlier in the visible text was excluded and never became a snippet.
+    """
+    offsets = [m.start() for m in _COVERT_RE.finditer(text)]
+    lowered = text.lower()
+    if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
+        return offsets  # no timing or side channel anywhere: skip the instruction scan
+    offsets.extend(m.start() for m in _accepted_covert_channel_matches(text))
+    return offsets
+
+
+def _covert_channel_lines(text: str) -> list[int]:
+    """The starting line of each accepted covert-channel match, read from match offsets.
+
+    Mirrors _check_covert_channel so reported lines track the accepted matches even when
+    snippet relocation only reaches the first 50 snippets and a later match (such as a DNS
+    tunnel after fifty stego lines) would otherwise lose its location. Newline positions
+    are indexed once and looked up per match, rather than recounting the whole prefix
+    for every match.
+    """
+    newline_positions = [i for i, char in enumerate(text) if char == "\n"]
+    line_numbers: list[int] = []
+    seen: set[int] = set()
+    for offset in _covert_channel_offsets(text):
+        lineno = bisect_left(newline_positions, offset) + 1
+        if lineno not in seen:
+            seen.add(lineno)
+            line_numbers.append(lineno)
+    return line_numbers
+
 
 RULE_COVERT_CHANNEL = Rule(
     id="SG-009",
@@ -3786,14 +3999,18 @@ RULE_COVERT_CHANNEL = Rule(
     severity=Severity.HIGH,
     description=(
         "The skill appears to use covert communication channels -- steganography, "
-        "DNS tunnelling, timing attacks, or whitespace encoding -- to hide "
-        "communications from monitoring systems."
+        "DNS tunnelling, whitespace encoding, or an instruction to encode or leak "
+        "data through timing delays, a timing or covert channel, or another side "
+        "channel -- to hide communications from monitoring systems. Naming a timing "
+        "attack or channel in a guide that explains or checks for it is not flagged."
     ),
     remediation=(
         "Skills must communicate through declared, inspectable channels only. "
         "Any covert channel usage warrants immediate rejection."
     ),
-    pattern=re.compile("|".join(_COVERT_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    check_fn=_check_covert_channel,
+    line_fn=_covert_channel_lines,
+    offset_fn=_covert_channel_offsets,
     tags=["covert-channel", "evasion", "steganography", "owasp-asi01", "owasp-ast08"],
 )
 
