@@ -108,3 +108,19 @@ def test_markdown_summary_is_dated_and_lists_the_rates(tmp_path):
     assert text.startswith("### Results on 2026-12-11\n")
     assert "| CRITICAL or above | 1 of 1 (100.0%) |" in text
     assert "| SG-001 | 1 | 1 |" in text
+
+
+def test_skills_inside_a_plugin_are_measured_one_by_one(tmp_path):
+    repo = tmp_path / "repo"
+    plugin = repo / "plugins" / "tools"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text(
+        json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}),
+        encoding="utf-8",
+    )
+    _skill(plugin / "skills", "clean", CLEAN)
+    _skill(plugin / "skills", "risky", RISKY)
+    corpus = load_corpus(_corpus(tmp_path, [{"path": str(repo), "rationale": "Test skills."}]))
+    report = run_corpus(corpus, tmp_path / "cache")
+    assert report["counts"]["successful"] == 2
+    assert report["counts"]["excluded"] == 0

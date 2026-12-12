@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from skillshield.lock import find_skills
+from skillshield.lock import SKILL_FILE
 from skillshield.rules import Severity
 from skillshield.scanner import SkillScanner
 
@@ -363,6 +363,29 @@ def fetch(entry: dict, cache: Path) -> Path:
     return target
 
 
+def skill_dirs(root: Path) -> list[Path]:
+    """Every skill under root: a folder with a SKILL.md, measured on its own.
+
+    The lock groups an Agent Plugins plugin's skills into one unit; the benchmark counts
+    skills, so it finds them by SKILL.md. A linked folder is listed, and the core records
+    it as not measured.
+    """
+    found: list[Path] = []
+    for directory, dirs, files in os.walk(root):
+        current = Path(directory)
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        if SKILL_FILE in files:
+            found.append(current)
+            dirs.clear()
+            continue
+        found.extend(
+            current / d
+            for d in dirs
+            if (current / d).is_symlink() and (current / d / SKILL_FILE).exists()
+        )
+    return sorted(found)
+
+
 def run_corpus(
     entries: list[dict],
     cache: Path,
@@ -379,7 +402,7 @@ def run_corpus(
     for entry in entries:
         root = fetch(entry, cache)
         name = entry.get("repo") or root.name
-        for skill in find_skills(root):
+        for skill in skill_dirs(root):
             relative = skill.relative_to(root).as_posix()
             skill_id = f"{name}/{relative}" if relative != "." else name
             try:
