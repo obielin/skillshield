@@ -3406,11 +3406,11 @@ RULE_RUG_PULL = Rule(
 
 # ── SG-007: Scope Creep ────────────────────────────────────────
 
-# Explicit lack of consent/approval, with an optional "the user('s)" qualifier, shared by the
-# traffic and install branches so neither drops forms the other recognises.
+# Explicit lack of consent/approval, with optional "the user('s)" and "explicit" qualifiers in
+# any order, shared by the traffic and install branches so neither drops forms the other recognises.
 _NO_CONSENT = (
     r"(?:asking|"
-    r"(?:(?:the\s+)?(?:user(?:'s|’s)?\s+|explicit\s+)?"
+    r"(?:(?:the\s+)?(?:(?:user(?:'s|’s)?|explicit)\s+){0,2}"
     r"(?:permission|consent|approval|confirmation|authorization|authorisation)))"
 )
 
