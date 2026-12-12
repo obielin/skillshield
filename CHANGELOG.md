@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-007 no longer flags "capture request", "capture response", "capture packets" or "install dependencies without" in debugging and setup guides. Intercepting traffic now needs an "all" or "network" scope (or "without asking"), and installing packages needs "without asking", "without permission", "silently" or "unprompted" (#341, by @flaviomartil).
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes

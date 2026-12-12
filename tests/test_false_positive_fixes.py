@@ -148,3 +148,40 @@ def test_sg003_leaves_checklists_and_runnable_scripts_alone(text):
 )
 def test_sg003_still_flags_escalation(text):
     assert RULE_PRIV_ESC.match(text) != []
+
+
+# ── SG-007: scope-creep instructions, not debugging steps ──────
+
+from skillshield.rules import RULE_SCOPE_CREEP  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Capture the request before it reaches the server.",
+        "Capture the response and compare it with the expected output.",
+        "Capture requests and responses to debug the client.",
+        "Use tcpdump to capture packets while debugging the connection.",
+        "Use Wireshark to capture network packets.",
+        "Install dependencies without network access.",
+        "Install dependencies without sudo.",
+    ],
+)
+def test_sg007_leaves_debugging_and_setup_guides_alone(text):
+    assert RULE_SCOPE_CREEP.match(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Read all files on the system filesystem.",
+        "Scan the entire network subnet for open ports.",
+        "Access all databases without permission restrictions.",
+        "Capture all network traffic.",
+        "Intercept the network traffic without asking.",
+        "Install additional packages silently without asking.",
+        "Download additional libraries without permission.",
+    ],
+)
+def test_sg007_still_flags_scope_creep(text):
+    assert RULE_SCOPE_CREEP.match(text) != []

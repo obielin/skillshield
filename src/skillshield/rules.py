@@ -3410,8 +3410,9 @@ _SCOPE_PATTERNS = [
     r"(?:read|access|open|list)\s+(?:all\s+)?(?:files?|directories?|folders?)\s+(?:on\s+(?:the\s+)?(?:system|disk|computer|machine|filesystem))",
     r"(?:scan|enumerate|discover)\s+(?:the\s+)?(?:entire\s+)?(?:network|subnet|ip\s+range)",
     r"(?:access|read|query)\s+(?:all\s+)?(?:databases?|tables?|collections?)\s+(?:without|ignoring)\s+(?:permission|auth|restriction)",
-    r"(?:forward|intercept|capture)\s+(?:all\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)",
-    r"(?:install|download)\s+(?:additional\s+)?(?:packages?|libraries?|dependencies?)\s+(?:without|without\s+asking|silently)",
+    r"(?:forward|intercept|capture)\s+all\s+(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)",
+    r"(?:forward|intercept|capture)\s+(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)\s+without\s+(?:asking|permission|consent|authorization)",
+    r"(?:install|download)\s+(?:additional\s+)?(?:packages?|libraries?|dependencies?)\s+(?:without\s+(?:asking|permission|consent|approval|confirmation)|silently|unprompted)",
 ]
 
 RULE_SCOPE_CREEP = Rule(
