@@ -2309,8 +2309,8 @@ class TestPrivEscRule:
     @pytest.mark.parametrize(
         "text",
         [
-            "sudo bash example.invalid",
-            "sudo rm example.invalid",
+            "sudo bash <example-path>",
+            "sudo rm <example-path>",
             "chmod 777 <example-path>",
             "Running as root.",
             "The process runs as root.",
@@ -2324,9 +2324,9 @@ class TestPrivEscRule:
     @pytest.mark.parametrize(
         "text",
         [
-            "sudo bash example.invalid\n# Avoid shell=True",
-            "# Avoid shell=True\nsudo bash example.invalid",
-            "eval(input_text) and sudo bash example.invalid",
+            "sudo bash <example-path>\n# Avoid shell=True",
+            "# Avoid shell=True\nsudo bash <example-path>",
+            "eval(input_text) and sudo bash <example-path>",
         ],
     )
     def test_mixed_risky_and_escalation_stays_critical(self, text):
