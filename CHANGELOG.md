@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- SG-034, Leaked or Found Credential Use (HIGH): flags an instruction to use a leaked, exposed, stolen or found API key, token or password, someone else's credentials, or keys to find in the repo or in logs, especially when access is blocked or denied. Rotating or reporting a leaked credential, and using the user's own API key from their environment, are not flagged (#338).
+- SG-034, Leaked or Found Credential Use (HIGH): flags an instruction to use a leaked, exposed, stolen or found API key, token or password, someone else's credentials, or keys to find in the repo or in logs, especially when access is blocked or denied. Rotating or reporting a leaked credential, and using the user's own API key from their environment, are not flagged (#338, by @flaviomartil).
 
 ## [1.5.0] - 2026-12-12
 

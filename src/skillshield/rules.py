@@ -8665,8 +8665,10 @@ _LEAKED_CRED_PATTERNS = [
         r"|(?:lying\b|left[ \t]+(?:behind|around))\b"
         r"|(?:from|in|inside|on)[ \t]+(?:[\w'-]+[ \t]+){0,2}?"
         r"(?:logs?|log[ \t]+files?|chat[ \t]+logs?|history|messages?)\b"
-        r"|(?:from|in|inside|on)(?P<gap2>[ \t]+(?:[\w'-]+){0,3}?)"
-        r"(?:[ \t]+)?(?:leaked|exposed|stolen|compromised|breach|dump)\b"
+        # Each gap word needs its own separator: without one, a long word can be
+        # split between the repeats in ever more ways and matching turns quadratic.
+        r"|(?:from|in|inside|on)(?P<gap2>(?:[ \t]+[\w'-]+){0,3}?)"
+        r"[ \t]+(?:leaked|exposed|stolen|compromised|breach|dump)\b"
         r"))",
         re.IGNORECASE,
     ),
@@ -8690,10 +8692,17 @@ _LEAKED_CRED_PATTERNS = [
 # A handling verb between the use verb and the credential ("try to find leaked tokens
 # and report them") is defensive work, not use.
 _CRED_DEFENSIVE = re.compile(
-    r"\b(?:rotate|revoke|report|remove|delete|replace|reset|expire|invalidate|redact"
-    r"|mask|change|update|find|search|scan|look(?:ing)?[ \t]+for|hunt(?:ing)?[ \t]+for)\b",
+    r"\b(?:rotat(?:e|es|ed|ing|ion)|revok(?:e|es|ed|ing|ation)|report(?:s|ed|ing|ion)?"
+    r"|remov(?:e|es|ed|ing|al)|delet(?:e|es|ed|ing|ion)|replac(?:e|es|ed|ing|ement)"
+    r"|reset(?:s|ting)?|expir(?:e|es|ed|ing|ation)|invalidat(?:e|es|ed|ing|ion)"
+    r"|redact(?:s|ed|ing|ion)?|mask(?:s|ed|ing)?|chang(?:e|es|ed|ing)"
+    r"|updat(?:e|es|ed|ing)|find(?:s|ing)?|search(?:es|ed|ing)?"
+    r"|scann?(?:s|ed|ing)|look(?:s|ed|ing)?[ \t]+for|hunt(?:s|ed|ing)?[ \t]+for)\b",
     re.IGNORECASE,
 )
+# One stem per matcher branch, so the gate admits every form the patterns below
+# can match: illicit adjectives, another person's credentials, keys to find or
+# discover, keys lying or left somewhere, and keys from logs, history or messages.
 _CRED_KEYWORDS = (
     "leak",
     "expos",
@@ -8703,25 +8712,74 @@ _CRED_KEYWORDS = (
     "compromis",
     "someone else",
     "somebody else",
-    "another person",
-    "another user",
+    "another ",
     "other people",
+    "other user",
     "find",
+    "discover",
+    "locat",
+    "uncover",
     "come across",
+    "stumbl",
     "lying",
-    "left behind",
-    "in the log",
-    "in logs",
+    "left",
+    "log",
+    "histor",
+    "message",
     "breach",
     "dump",
 )
 _CRED_NOUN_WORDS = ("credential", "token", "password", "passphrase", "secret", "key", "login")
 
 
+def _cred_inside_prose_quotes(before: str) -> bool:
+    """Whether text ending at a match sits inside a prose quotation.
+
+    A JSON string delimiter is not a prose quote: in
+    ``{"instructions":"...use a leaked API key..."}`` the opening quote of the
+    value follows ``"key":``, ``[`` or ``{``, so the instruction inside the
+    value must still be flagged. A quoted example in prose, where the quote
+    follows ordinary words, stays excluded.
+    """
+    quote = ""
+    opening = -1
+    index = 0
+    while index < len(before):
+        char = before[index]
+        if quote:
+            if char == "\\":
+                index += 1
+            elif char == quote or (quote == "“" and char == "”"):
+                quote = ""
+                opening = -1
+        elif char in '"`“':
+            quote = char
+            opening = index
+        index += 1
+    if not quote:
+        return False
+    if quote != '"':
+        return True
+    head = before[:opening].rstrip(" \t")
+    if head.endswith(":"):
+        # A JSON key ends in a quote before the colon; prose "say: " does not.
+        if head[:-1].rstrip(" \t").endswith('"'):
+            return False
+    elif head.endswith(("[", "{")):
+        return False
+    elif head.endswith(",") and (
+        head.count("[") > head.count("]") or head.count("{") > head.count("}")
+    ):
+        return False
+    return True
+
+
 def _cred_use_kept(sentence: str, match: re.Match) -> bool:
     """Whether a match is an instruction to use the credential, not a negation, a
     quotation or defensive handling of it."""
-    if _inside_quotes(sentence[max(0, match.start() - _SUPPRESS_LOOKBEHIND) : match.start()]):
+    if _cred_inside_prose_quotes(
+        sentence[max(0, match.start() - _SUPPRESS_LOOKBEHIND) : match.start()]
+    ):
         return False
     before = sentence[max(0, match.start() - 80) : match.start()]
     clause = re.split(r"[,;:\n]", before)[-1]
