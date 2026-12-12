@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: Oraegbunam
     given-names: Linda
-version: 1.4.0
+version: 1.5.0
 license: MIT
 repository-code: "https://github.com/skillshield-hq/skillshield"
 url: "https://pypi.org/project/skillshield/"

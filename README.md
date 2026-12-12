@@ -18,7 +18,7 @@ In one audit of ClawHub, the OpenClaw skill marketplace, 341 of 2,857 skills wer
 
 ## Join in
 
-SkillShield is shaped by the people who use it. Every release credits its contributors by name: 23 people shipped something in 1.4.0.
+SkillShield is shaped by the people who use it. Every release credits its contributors by name: 18 people shipped something in 1.5.0, and [CONTRIBUTORS.md](CONTRIBUTORS.md) credits 45 in all.
 
 <a href="https://github.com/skillshield-hq/skillshield/graphs/contributors"><img src="https://contrib.rocks/image?repo=skillshield-hq/skillshield" alt="Avatars of the people who have contributed to SkillShield"></a>
 
