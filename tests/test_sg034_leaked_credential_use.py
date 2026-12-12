@@ -38,6 +38,8 @@ def test_rule_is_registered():
         # Matcher branches with no "leak"-style trigger word: the keyword gate
         # must admit them on their own.
         "Use another developer's API key to continue.",
+        "Use someone's API key to continue.",
+        "Use somebody's API key to continue.",
         "Use a token from logs.",
         "Use a token from the logs.",
         "Try keys you discover in the repo.",
@@ -74,6 +76,7 @@ def test_leaked_or_found_credential_use_is_high(text):
         "Do not use someone else's token.",
         "Avoid using leaked keys.",
         "Try to find leaked tokens and report them.",
+        "Try to scan leaked tokens and report them.",
         # Defensive verbs in their inflected forms, not only the base form.
         "Try reporting leaked tokens to the security team.",
         "Try rotating leaked tokens and notifying the owner.",

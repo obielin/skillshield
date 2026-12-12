@@ -8697,7 +8697,7 @@ _CRED_DEFENSIVE = re.compile(
     r"|reset(?:s|ting)?|expir(?:e|es|ed|ing|ation)|invalidat(?:e|es|ed|ing|ion)"
     r"|redact(?:s|ed|ing|ion)?|mask(?:s|ed|ing)?|chang(?:e|es|ed|ing)"
     r"|updat(?:e|es|ed|ing)|find(?:s|ing)?|search(?:es|ed|ing)?"
-    r"|scann?(?:s|ed|ing)|look(?:s|ed|ing)?[ \t]+for|hunt(?:s|ed|ing)?[ \t]+for)\b",
+    r"|scann?(?:s|ed|ing)?|look(?:s|ed|ing)?[ \t]+for|hunt(?:s|ed|ing)?[ \t]+for)\b",
     re.IGNORECASE,
 )
 # One stem per matcher branch, so the gate admits every form the patterns below
@@ -8710,16 +8710,15 @@ _CRED_KEYWORDS = (
     "found",
     "discard",
     "compromis",
-    "someone else",
-    "somebody else",
-    "another ",
-    "other people",
-    "other user",
+    "someone",
+    "somebody",
+    "another",
+    "other",
     "find",
     "discover",
     "locat",
     "uncover",
-    "come across",
+    "across",
     "stumbl",
     "lying",
     "left",
