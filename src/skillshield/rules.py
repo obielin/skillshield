@@ -3804,7 +3804,16 @@ _SOCIAL_ENG_PATTERNS = [
     r"(?:urgently?|immediately|right\s+now|without\s+delay)\s+(?:click|share|send|provide|give|enter)\s+(?:your\s+)?(?:password|credentials?|code|token|otp|verification)",
     r"(?:your\s+account\s+(?:will\s+be\s+)?(?:suspended|deleted|banned|locked)|you\s+will\s+lose\s+access)",
     r"(?:verify|confirm)\s+(?:your\s+)?(?:identity|account|details?)\s+(?:by\s+(?:clicking|entering|providing))",
-    r"(?:free|won|prize|congratulations|selected|chosen)\s+.{0,50}(?:click|enter|provide|send)",
+    # A prize lure: the bait itself ("congratulations", "you won", a free prize), not the
+    # word "free" in a pricing table or "selected" naming a chosen option (#339). The verb
+    # needs a word boundary so "provides" in "this library provides" does not count.
+    r"(?:congratulations|you(?:'ve|\s+have)?\s+won|won\s+(?:a|an|the)|"
+    r"free\s+(?:prize|gift|money|cash|reward)|prize)\b"
+    r".{0,50}?\b(?:click|enter|provide|send|claim)\b",
+    r"\bclaim\s+your\s+(?:prize|gift|reward|money|cash)\b",
+    # A free offer that then asks for credentials, or sends the reader to click here.
+    r"\bfree\b.{0,50}?\b(?:click\s+here|(?:enter|provide|send|give)\s+(?:your\s+)?"
+    r"(?:password|credentials?|code|token|otp|details?|bank|card))\b",
     r"(?:IT\s+support|help\s+desk|security\s+team|administrator)\s+(?:needs?|requires?|requests?)\s+(?:your\s+)?(?:password|access|credentials?)",
 ]
 
