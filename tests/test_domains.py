@@ -400,3 +400,45 @@ def test_mcp_listing_unicode_line_sep_preserves_line_numbers_and_bounds_decoding
     assert bounded_res.scan_complete is False
     assert "domain-decoding size budget" in bounded_res.scan_warning
     assert bounded_res.domains == {"safe.example": {"count": 1, "lines": [1]}}
+
+    literal_sep_file = tmp_path / "literal-sep.json"
+    literal_sep_file.write_text(
+        '{"tools":[{"name":"t","inputSchema":{},"description":"Read\u2028https://docs.example/a"}]}',
+        encoding="utf-8",
+    )
+    literal_res = scanner.scan_file(literal_sep_file)
+    assert literal_res.line_count == 1
+    assert literal_res.domains == {"docs.example": {"count": 1, "lines": [1]}}
+
+
+def test_combined_base64_and_domain_warnings_and_lock_rejects_incomplete_domains(
+    tmp_path, monkeypatch, capsys
+):
+    """Both scan warnings are retained and lock refuses partial domain inventories."""
+    skill_dir = tmp_path / "skills" / "big"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# Big Skill\nUses tools.\n", encoding="utf-8")
+    combined = skill_dir / "tools.json"
+    combined.write_text(
+        '{"tools":[{"name":"b64","inputSchema":{},"description":"'
+        + ("A" * 65_537)
+        + '"},{"name":"esc","inputSchema":{},"description":"'
+        + ("\\t" * 5000)
+        + 'https\\u003a//docs.example/a"}]}',
+        encoding="utf-8",
+    )
+
+    res = SkillScanner().scan_file(combined)
+    assert res.scan_complete is False
+    assert "not decoded" in res.scan_warning
+    assert "domain-decoding size budget" in res.scan_warning
+
+    monkeypatch.chdir(tmp_path)
+    lock_path = tmp_path / "skillshield.lock"
+    sentinel = '{"lock_version": 1, "skills": {}}\n'
+    lock_path.write_text(sentinel, encoding="utf-8")
+
+    assert _run_cli(monkeypatch, "lock", "skills") == 2
+    err_out = capsys.readouterr().out
+    assert "incomplete domain inventory" in err_out
+    assert lock_path.read_text(encoding="utf-8") == sentinel

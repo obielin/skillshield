@@ -616,10 +616,10 @@ def cmd_check(args) -> int:
 def cmd_lock(args) -> int:
     from skillshield.lock import (
         LockError,
-        _previous_lock,
         build_lock,
         diff_lock_domains,
         find_skills,
+        read_lock,
         write_lock,
     )
 
@@ -648,7 +648,10 @@ def cmd_lock(args) -> int:
             )
             return 2
         folders = frozenset(skills) if args.folder else frozenset()
-        previous = _previous_lock(lock_file)
+        try:
+            previous = read_lock(lock_file)
+        except LockError:
+            previous = None
         new_lock = build_lock(skills, lock_file, folders)
         domain_changes = diff_lock_domains(previous, new_lock)
         write_lock(new_lock, lock_file)

@@ -137,11 +137,11 @@ def find_url_hosts(text: str) -> list[tuple[str, str]]:
 
 
 def extract_domains(text: str) -> dict[str, dict[str, Any]]:
-    """Return per-domain counts and 1-based line numbers for all URLs in ``text``."""
+    """Return per-domain counts and 1-based physical line numbers for all URLs in ``text``."""
     if "://" not in text:
         return {}
     records: dict[str, dict[str, Any]] = {}
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    for line_no, line in enumerate(text.split("\n"), start=1):
         if "://" not in line:
             continue
         for match in _URL_RE.finditer(line):

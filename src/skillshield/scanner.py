@@ -554,6 +554,12 @@ def _decode_escaped_json_urls_on_line(line: str, remaining_budget: int) -> tuple
     return _JSON_STRING_TOKEN_RE.sub(_replace, line), remaining_budget, truncated
 
 
+def _append_warning(existing: str, extra: str) -> str:
+    if not extra or extra in existing:
+        return existing
+    return f"{existing}; {extra}" if existing else extra
+
+
 def _extract_listing_domains(text: str, listing: ToolListing | None):
     if listing is None or "\\" not in text:
         return extract_domains(text), ""
@@ -777,8 +783,7 @@ class SkillScanner:
             )
 
         domains, domain_warning = _extract_listing_domains(text, listing)
-        if domain_warning and not scan_warning:
-            scan_warning = domain_warning
+        scan_warning = _append_warning(scan_warning, domain_warning)
 
         if listing is not None:
             # JSON strings have already been decoded by the listing parser. Scan each
@@ -831,9 +836,10 @@ class SkillScanner:
                 )
             ]
             if any(not complete for complete in schema_walks.values()):
-                scan_warning = scan_warning or (
+                scan_warning = _append_warning(
+                    scan_warning,
                     "an MCP tool's input schema was too large to read in full; "
-                    "property names past the limit were not checked"
+                    "property names past the limit were not checked",
                 )
             surfaces.extend((entry.label, entry.line, entry.values) for entry in listing.entries)
             for label, line, values in surfaces:
@@ -858,7 +864,7 @@ class SkillScanner:
                             )
                             field_results[readable] = field_result
                         if not field_result.scan_complete:
-                            scan_warning = scan_warning or field_result.scan_warning
+                            scan_warning = _append_warning(scan_warning, field_result.scan_warning)
                         for hit in field_result.findings:
                             _, snippets = tool_hits.setdefault(hit.rule_id, (hit.rule, []))
                             snippets.extend(s for s in hit.snippets if s not in snippets)

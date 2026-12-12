@@ -144,6 +144,18 @@ def lock_skill(skill: Path, scanner: SkillScanner, exclude: tuple[int, int] | No
     unreadable = [str(path) for path, r in zip(scanned, results) if r.risk_level == "ERROR"]
     if unreadable:
         raise LockError(f"could not scan {', '.join(unreadable)}")
+    from skillshield.scanner import _LISTING_URL_DECODE_WARNING
+
+    incomplete_domains = [
+        str(path)
+        for path, r in zip(scanned, results)
+        if not r.scan_complete and _LISTING_URL_DECODE_WARNING in r.scan_warning
+    ]
+    if incomplete_domains:
+        raise LockError(
+            f"incomplete domain inventory for {', '.join(incomplete_domains)}: "
+            f"{_LISTING_URL_DECODE_WARNING}"
+        )
     domains = sorted({domain for r in results for domain in r.domains})
     entry: dict = {"files": dict(sorted(files.items())), "risk_level": highest_level(results)}
     if domains:
@@ -192,6 +204,13 @@ def _is_skill_entry(entry: object) -> bool:
         and isinstance(entry.get("risk_level"), str)
         # type() and not isinstance(), because JSON 1 is not a folder mark.
         and type(entry.get("folder", False)) is bool
+        and (
+            "domains" not in entry
+            or (
+                isinstance(entry["domains"], list)
+                and all(isinstance(domain, str) for domain in entry["domains"])
+            )
+        )
     )
 
 
