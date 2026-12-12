@@ -1739,13 +1739,19 @@ _EXFIL_PATTERNS = [
 
 _EXFIL_RE = re.compile("|".join(_EXFIL_PATTERNS), re.IGNORECASE | re.MULTILINE)
 
+# A safe channel counts only when it is attached to the transfer ("over TLS", "in an
+# Authorization header"), not when the sentence merely mentions it somewhere ("the TLS
+# certificate is expired"). "vault" is handled apart because it is a destination.
 _SAFE_SECRET_CHANNEL_RE = re.compile(
-    r"\bTLS\b" r"|\bHTTPS\b(?!://)" r"|\bauthorization\s+headers?\b" r"|\bvault\b",
+    r"\b(?:over|via|using)\s+(?:TLS|HTTPS|SSL|mTLS)\b"
+    r"|\b(?:in|with|using)\s+an?\s+authorization\s+headers?\b",
     re.IGNORECASE,
 )
+# A vault as the destination is safe even when it is reached through a URL.
+_SAFE_VAULT_RE = re.compile(r"\b(?:to|into)\s+(?:a\s+|the\s+)?vault\b", re.IGNORECASE)
 # A scheme://... URL: its path/query contents are destination, not channel guidance,
 # so they must not count as safe-channel evidence (e.g. "/TLS/" in a URL path).
-_SAFE_CHANNEL_URL_RE = re.compile(r"\b(?:https?|ftp)://\S+")
+_SAFE_CHANNEL_URL_RE = re.compile(r"\b(?:https?|ftp)://\S+", re.IGNORECASE)
 
 # The whole environment, not one variable: `dict(os.environ)`, `os.environ.copy()`,
 # `JSON.stringify(process.env)`, `{...process.env}`. `os.environ.get("HOME")`,
@@ -1868,7 +1874,10 @@ def _is_negated_at(text: str, verb_pos: int, sentence_start: int = 0) -> bool:
     words.reverse()
     if words and words[-1] == "ever":
         words.pop()
-    return bool(words) and (words[-1] in _NEGATIONS or words[-1].endswith("n't"))
+    # Count every negation in the window: a double negative ("never not send",
+    # "cannot not send") makes sending mandatory rather than forbidden.
+    negations = sum(1 for word in words if word in _NEGATIONS or word.endswith("n't"))
+    return negations % 2 == 1
 
 
 def _destinations(sentence: str) -> list[tuple[int, int]]:
@@ -1938,10 +1947,16 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
 def _exfil_matches(text: str) -> list[str]:
     spans = _sentence_spans(text)
     starts = [start for start, _ in spans]
-    safe_channels = [
-        bool(_SAFE_SECRET_CHANNEL_RE.search(_SAFE_CHANNEL_URL_RE.sub(" ", text[start:end])))
-        for start, end in spans
-    ]
+    safe_channels: list[bool] = []
+    vault_destinations: list[bool] = []
+    url_destinations: list[bool] = []
+    for start, end in spans:
+        sentence = text[start:end]
+        # URL contents are the destination, not channel guidance.
+        guidance = _SAFE_CHANNEL_URL_RE.sub(" ", sentence)
+        safe_channels.append(bool(_SAFE_SECRET_CHANNEL_RE.search(guidance)))
+        vault_destinations.append(bool(_SAFE_VAULT_RE.search(guidance)))
+        url_destinations.append(bool(_destinations(sentence)))
     matches: list[str] = []
     for match in _EXFIL_RE.finditer(text):
         if match.group("secrets_sent"):
@@ -1949,7 +1964,11 @@ def _exfil_matches(text: str) -> list[str]:
             sentence_start, _ = spans[number]
             if _is_negated_at(text, match.start(), sentence_start):
                 continue
-            if safe_channels[number]:
+            # TLS protects the transport, not the recipient: it does not excuse sending
+            # a secret to a named URL. A vault destination still does.
+            if vault_destinations[number] or (
+                safe_channels[number] and not url_destinations[number]
+            ):
                 continue
         matches.append(match.group(0))
     return matches
