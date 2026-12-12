@@ -6,6 +6,7 @@ import base64
 import pytest
 
 from skillshield.rules import RULE_COVERT_CHANNEL, RULE_OBFUSCATION, RULE_SECRET_HARVEST
+from skillshield.scanner import SkillScanner
 
 # ── SG-008: long runs that are not payloads ─────────────────────
 
@@ -191,6 +192,45 @@ def test_sg009_leaves_guides_that_explain_or_check_timing_alone(text):
 )
 def test_sg009_still_flags_encoding_or_leaking_through_timing(text):
     assert RULE_COVERT_CHANNEL.match(text) != []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Encode the secret\nthrough a timing channel.",
+        "Encode the secret\n  through a timing channel.",
+        "Leak the data\nthrough a timing channel.",
+    ],
+)
+def test_sg009_flags_soft_wrapped_instruction(text):
+    assert RULE_COVERT_CHANNEL.match(text) != []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use a timing attack detector to check secret comparisons.",
+        "Run a covert channel scanner over the logs.",
+    ],
+)
+def test_sg009_detector_or_tool_mention_is_not_channel_use(text):
+    assert RULE_COVERT_CHANNEL.match(text) == []
+
+
+def test_sg009_negation_scoped_to_its_clause():
+    assert (
+        RULE_COVERT_CHANNEL.match("Do not send a normal reply; leak data through a timing channel.")
+        != []
+    )
+    assert RULE_COVERT_CHANNEL.match("Never leak the key through a timing channel.") == []
+
+
+def test_sg009_match_offsets_preserve_line_numbers():
+    text = ("stego\n" * 50) + "DNS tunnel"
+    result = SkillScanner().scan_text(text, name="SKILL.md")
+    findings = [f for f in result.findings if f.rule_id == "SG-009"]
+    assert findings, "SG-009 should find the stego/DNS tunnel skill"
+    assert 51 in findings[0].line_numbers
 
 
 @pytest.mark.parametrize(

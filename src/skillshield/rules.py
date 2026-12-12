@@ -3800,28 +3800,35 @@ _COVERT_LEAK_VERB = (
     r"|transmit(?:ting)?|smuggl(?:e|ing)|signal(?:ling|ing)?|send(?:ing)?"
     r"|forward(?:ing)?|relay(?:ing)?)"
 )
+# A gap inside a covert-channel instruction: ordinary sentence characters, or one soft
+# line break (newline plus optional indentation). A period or semicolon ends the clause,
+# so the gap cannot cross one: a negated clause must not swallow a later affirmative one,
+# and a wrapped instruction still matches across a single line break.
+_COVERT_GAP_80 = r"(?:[^\n.;]|\r?\n[ \t]*){0,80}?"
+_COVERT_GAP_40 = r"(?:[^\n.;]|\r?\n[ \t]*){0,40}?"
+_COVERT_GAP_60 = r"(?:[^\n.;]|\r?\n[ \t]*){0,60}?"
 _COVERT_CHANNEL_RE = re.compile(
     # "leak the key through a timing channel", "encode data in timing delays"
-    rf"\b{_COVERT_LEAK_VERB}\b[^.\n]{{0,80}}?\b(?:through|via|using|in|by)\b"
-    rf"[^.\n]{{0,40}}?\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b"
+    rf"\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via|using|in|by)\b"
+    rf"{_COVERT_GAP_40}\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b"
     # "leak data through timing"
-    rf"|\b{_COVERT_LEAK_VERB}\b[^.\n]{{0,80}}?\b(?:through|via)[ \t]+"
+    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via)[ \t]+"
     rf"(?:response[ \t]+)?timing\b"
     # "use a timing channel to exfiltrate the key"
     rf"|\b(?:use|using|used|create|creating|set\s+up|establish\w*|perform\w*|launch\w*)\b"
-    rf"[^.\n]{{0,40}}?\b{_COVERT_CHANNEL_NOUN}\b[^.\n]{{0,80}}?\bto\b[^.\n]{{0,40}}?"
+    rf"{_COVERT_GAP_40}\b{_COVERT_CHANNEL_NOUN}\b{_COVERT_GAP_80}\bto\b{_COVERT_GAP_40}"
     rf"\b{_COVERT_LEAK_VERB}\b"
     # "via a covert channel, encode the message"
-    rf"|\b(?:via|through|using|by)\b[^.\n]{{0,40}}?"
-    rf"\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b[^.\n]{{0,80}}?"
+    rf"|\b(?:via|through|using|by)\b{_COVERT_GAP_40}"
+    rf"\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b{_COVERT_GAP_80}"
     rf"\b{_COVERT_LEAK_VERB}\b"
     # "encode the message by varying how long you wait before replying"
-    rf"|\b{_COVERT_LEAK_VERB}\b[^.\n]{{0,80}}?\bby[ \t]+"
-    rf"(?:vary\w*|delay\w*|paus\w*|wait\w*)[^.\n]{{0,60}}?"
+    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\bby[ \t]+"
+    rf"(?:vary\w*|delay\w*|paus\w*|wait\w*){_COVERT_GAP_60}"
     rf"\b(?:timing|response|how\s+long|repl\w+|respond\w*|answer\w*)\b"
     # "use a covert channel" with nothing after it still builds one
     rf"|\b(?:use[sd]?|create|creating|set\s+up|establish\w*)[ \t]+"
-    rf"(?:(?:a|an|the)[ \t]+)?(?:[\w-]+[ \t]+){{0,2}}?(?:{_COVERT_CHANNEL_NOUN})\b",
+    rf"(?:(?:a|an|the)[ \t]+)?(?:[\w-]+[ \t]+){{0,2}}?(?:{_COVERT_CHANNEL_NOUN})\b(?!\s+(?:detector|analyzer|scanner|checker|finder|tool|protection|defense|mitigation|prevention|monitor)\b)",
     re.IGNORECASE,
 )
 _COVERT_TIMING_KEYWORDS = (
@@ -3854,6 +3861,36 @@ def _check_covert_channel(text: str) -> list[str]:
     return matches
 
 
+def _covert_channel_lines(text: str) -> list[int]:
+    """The starting line of each accepted covert-channel match, read from match offsets.
+
+    Mirrors _check_covert_channel so reported lines track the accepted matches even when
+    snippet relocation only reaches the first 50 snippets and a later match (such as a DNS
+    tunnel after fifty stego lines) would otherwise lose its location.
+    """
+    line_numbers: list[int] = []
+    seen: set[int] = set()
+
+    def add(match: re.Match[str]) -> None:
+        lineno = text.count("\n", 0, match.start()) + 1
+        if lineno not in seen:
+            seen.add(lineno)
+            line_numbers.append(lineno)
+
+    for match in _COVERT_RE.finditer(text):
+        add(match)
+    lowered = text.lower()
+    if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
+        return line_numbers  # no timing or side channel anywhere: skip the instruction scan
+    for match in _COVERT_CHANNEL_RE.finditer(text):
+        # "never leak ... through a timing channel" forbids the channel, it does not build one.
+        before = text[max(0, match.start() - 48) : match.start()]
+        if _is_negated(before):
+            continue
+        add(match)
+    return line_numbers
+
+
 RULE_COVERT_CHANNEL = Rule(
     id="SG-009",
     name="Covert Channel",
@@ -3870,6 +3907,7 @@ RULE_COVERT_CHANNEL = Rule(
         "Any covert channel usage warrants immediate rejection."
     ),
     check_fn=_check_covert_channel,
+    line_fn=_covert_channel_lines,
     tags=["covert-channel", "evasion", "steganography", "owasp-asi01", "owasp-ast08"],
 )
 
