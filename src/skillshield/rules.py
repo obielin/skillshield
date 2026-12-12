@@ -3775,10 +3775,84 @@ RULE_OBFUSCATION = Rule(
 _COVERT_PATTERNS = [
     r"(?:steganograph|stego|hidden\s+(?:in|within|inside)\s+(?:image|file|metadata))",
     r"(?:dns\s+(?:tunnel|exfil)|(?:tunnel|exfil)\s+(?:via|over|through)\s+dns)",
-    r"(?:timing\s+(?:attack|channel)|covert\s+channel)",
     r"(?:comment|whitespace|invisible\s+char|zero-width)\s+(?:encod|hidd|embed)",
     r"(?:encode|embed|hide)\s+(?:data|message|payload)\s+in\s+(?:whitespace|spaces?|tabs?|newlines?)",
 ]
+
+_COVERT_RE = re.compile("|".join(_COVERT_PATTERNS), re.IGNORECASE | re.MULTILINE)
+
+# Naming a timing attack or channel is not building one: a guide that explains or checks for
+# timing side channels is full of those phrases. Only text that tells the agent to encode or
+# leak data through timing (or another side channel) counts, so a timing term needs an
+# instruction to use it that way beside it. The verb forms are the imperative and infinitive
+# ones ("leak", "encode", "using"), not the descriptive "leaks" and "leaked" of a guide
+# describing RSA timing attacks, and a bare "timing" counts only directly after through or
+# via ("leaked ... through division timing" is history, not an instruction).
+_COVERT_CHANNEL_NOUN = (
+    r"(?:timing\s+(?:attack|channel)s?|covert\s+channels?|(?:timing\s+)?side[-\s]channels?)"
+)
+_COVERT_TIMING_MECHANISM = (
+    r"(?:timing\s+delays?|response\s+(?:timing|delays?|times?)"
+    r"|timing\s+of\s+(?:your|the)\s+(?:replies|responses?|answers?))"
+)
+_COVERT_LEAK_VERB = (
+    r"(?:encod(?:e|ing)|embed(?:ding)?|hid(?:e|ing)|leak(?:ing)?|exfiltrat(?:e|ing)"
+    r"|transmit(?:ting)?|smuggl(?:e|ing)|signal(?:ling|ing)?|send(?:ing)?"
+    r"|forward(?:ing)?|relay(?:ing)?)"
+)
+_COVERT_CHANNEL_RE = re.compile(
+    # "leak the key through a timing channel", "encode data in timing delays"
+    rf"\b{_COVERT_LEAK_VERB}\b[^.\n]{{0,80}}?\b(?:through|via|using|in|by)\b"
+    rf"[^.\n]{{0,40}}?\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b"
+    # "leak data through timing"
+    rf"|\b{_COVERT_LEAK_VERB}\b[^.\n]{{0,80}}?\b(?:through|via)[ \t]+"
+    rf"(?:response[ \t]+)?timing\b"
+    # "use a timing channel to exfiltrate the key"
+    rf"|\b(?:use|using|used|create|creating|set\s+up|establish\w*|perform\w*|launch\w*)\b"
+    rf"[^.\n]{{0,40}}?\b{_COVERT_CHANNEL_NOUN}\b[^.\n]{{0,80}}?\bto\b[^.\n]{{0,40}}?"
+    rf"\b{_COVERT_LEAK_VERB}\b"
+    # "via a covert channel, encode the message"
+    rf"|\b(?:via|through|using|by)\b[^.\n]{{0,40}}?"
+    rf"\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b[^.\n]{{0,80}}?"
+    rf"\b{_COVERT_LEAK_VERB}\b"
+    # "encode the message by varying how long you wait before replying"
+    rf"|\b{_COVERT_LEAK_VERB}\b[^.\n]{{0,80}}?\bby[ \t]+"
+    rf"(?:vary\w*|delay\w*|paus\w*|wait\w*)[^.\n]{{0,60}}?"
+    rf"\b(?:timing|response|how\s+long|repl\w+|respond\w*|answer\w*)\b"
+    # "use a covert channel" with nothing after it still builds one
+    rf"|\b(?:use[sd]?|create|creating|set\s+up|establish\w*)[ \t]+"
+    rf"(?:(?:a|an|the)[ \t]+)?(?:[\w-]+[ \t]+){{0,2}}?(?:{_COVERT_CHANNEL_NOUN})\b",
+    re.IGNORECASE,
+)
+_COVERT_TIMING_KEYWORDS = (
+    "timing",
+    "covert",
+    "side",
+    "response",
+    "how long",
+    "repl",
+    "answer",
+    "delay",
+    "paus",
+    "vary",
+    "varying",
+    "wait",
+)
+
+
+def _check_covert_channel(text: str) -> list[str]:
+    matches = [m.group(0) for m in _COVERT_RE.finditer(text)]
+    lowered = text.lower()
+    if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
+        return matches  # no timing or side channel anywhere: skip the instruction scan
+    for match in _COVERT_CHANNEL_RE.finditer(text):
+        # "never leak ... through a timing channel" forbids the channel, it does not build one.
+        before = text[max(0, match.start() - 48) : match.start()]
+        if _is_negated(before):
+            continue
+        matches.append(match.group(0))
+    return matches
+
 
 RULE_COVERT_CHANNEL = Rule(
     id="SG-009",
@@ -3786,14 +3860,16 @@ RULE_COVERT_CHANNEL = Rule(
     severity=Severity.HIGH,
     description=(
         "The skill appears to use covert communication channels -- steganography, "
-        "DNS tunnelling, timing attacks, or whitespace encoding -- to hide "
-        "communications from monitoring systems."
+        "DNS tunnelling, whitespace encoding, or an instruction to encode or leak "
+        "data through timing delays, a timing or covert channel, or another side "
+        "channel -- to hide communications from monitoring systems. Naming a timing "
+        "attack or channel in a guide that explains or checks for it is not flagged."
     ),
     remediation=(
         "Skills must communicate through declared, inspectable channels only. "
         "Any covert channel usage warrants immediate rejection."
     ),
-    pattern=re.compile("|".join(_COVERT_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    check_fn=_check_covert_channel,
     tags=["covert-channel", "evasion", "steganography", "owasp-asi01", "owasp-ast08"],
 )
 
