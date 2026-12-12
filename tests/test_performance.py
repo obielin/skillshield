@@ -14,7 +14,15 @@ HOSTILE_INPUTS = [
     ("500kb_no_spaces", "a" * (500 * 1024)),
     (
         "1mb_sg010_trigger_words",
-        ("free prize enter password " * (1024 * 1024 // 20)).rstrip() + " ",
+        (
+            "free prize won selected congratulations chosen enter click provide send "
+            "password code now immediately today act fast to claim " * (1024 * 1024 // 120)
+        ).rstrip()
+        + " ",
+    ),
+    (
+        "1mb_sg010_prize_click_no_pressure",
+        ("prize click " * (1024 * 1024 // 12)).rstrip() + " ",
     ),
 ]
 

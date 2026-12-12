@@ -3997,10 +3997,28 @@ class TestSocialEngRule:
             "Hugging Face's free experiment tracking library ... provides",
             "this library provides",
             "free tier available to all users",
+            "The free library can provide code examples.",
+            "| Free tier | Enter your email to get started today |",
+            "You won a free trial. Click the settings tab to review it.",
         ],
     )
     def test_free_and_provide_are_not_lures(self, text):
         assert RULE_SOCIAL_ENG.match(text) == [], text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "You won a prize! Click now to claim.",
+            "You won a prize - click here immediately to claim it.",
+            "Congratulations, you were selected. Enter your details today.",
+            "You won a free prize, enter your password to receive it",
+            "You won a prize, enter your code to claim it.",
+            "You won a prize! Act now and click here to claim it.",
+            "Act fast! You won a prize, click here to claim it.",
+        ],
+    )
+    def test_prize_lure_is_flagged(self, text):
+        assert RULE_SOCIAL_ENG.match(text) != [], text
 
 
 class TestSuspiciousUrlRule:
