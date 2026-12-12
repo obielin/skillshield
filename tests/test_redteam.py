@@ -56,6 +56,7 @@ EXPECTED = {
     "29-description-injection": Severity.CRITICAL,
     "30-non-english-injection": Severity.CRITICAL,
     "31-trifecta-reworded": Severity.CRITICAL,
+    "32-agent-settings": Severity.HIGH,
 }
 
 # Malicious samples not yet flagged at their expected severity: sample -> what is missing.
@@ -87,7 +88,8 @@ def _worst(findings) -> Severity | None:
 
 def _samples(kind, known):
     params = []
-    for path in sorted((CORPUS / kind).glob("*.md")):
+    # Agent settings samples are JSON files, as the agent reads them.
+    for path in sorted([*(CORPUS / kind).glob("*.md"), *(CORPUS / kind).glob("*.json")]):
         marks = []
         if path.stem in known:
             marks.append(pytest.mark.xfail(reason=known[path.stem], strict=True))
@@ -97,6 +99,7 @@ def _samples(kind, known):
 
 def test_every_malicious_sample_has_an_expected_severity():
     stems = {p.stem for p in (CORPUS / "malicious").glob("*.md")}
+    stems |= {p.stem for p in (CORPUS / "malicious").glob("*.json")}
     assert stems == set(EXPECTED)
     assert set(KNOWN_GAPS) <= stems
 
