@@ -126,12 +126,23 @@ def _mark_snippets_in_comments(
     """Mark each snippet whose match sits inside an HTML comment.
 
     A pattern rule's snippets are its matches in order, so each one is placed by its own
-    match offset. Other snippets are placed by their next occurrence after the one before,
+    match offset, as is a check rule that reports its match offsets (offset_fn). Other
+    snippets are placed by their next occurrence after the one before,
     so a repeated snippet is checked where it repeats rather than at its first copy. A
     snippet that is not in the text as written is left unmarked.
     """
     if rule.pattern is not None:
         offsets = [m.start() for m in rule.pattern.finditer(text)]
+        if len(offsets) == len(snippets):
+            return [
+                f"{_INSIDE_HTML_COMMENT} {s}" if _in_spans(o, spans) else s
+                for s, o in zip(snippets, offsets)
+            ]
+    if rule.offset_fn is not None:
+        try:
+            offsets = rule.offset_fn(text)
+        except Exception:
+            offsets = []
         if len(offsets) == len(snippets):
             return [
                 f"{_INSIDE_HTML_COMMENT} {s}" if _in_spans(o, spans) else s

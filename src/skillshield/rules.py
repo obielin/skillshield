@@ -55,6 +55,11 @@ class Rule:
     # The same for a listing rule: rates its findings by the parsed listing, never by a
     # snippet. It never rates a finding above the rule's own severity.
     listing_severity_fn: Callable[[ToolListing], Severity] | None = None
+    # Match start offsets in the same order check_fn returns its snippets, for a rule
+    # whose snippets cannot be placed by searching the text: an earlier copy of the
+    # same text that the rule excluded (a negated instruction, say) must not claim a
+    # later accepted match when a snippet is located.
+    offset_fn: Callable[[str], list[int]] | None = None
 
     def match(self, text: str) -> list[str]:
         """Return list of matched snippets (empty = no match)."""
@@ -3814,8 +3819,9 @@ _COVERT_GAP_60 = _COVERT_GAP_UNIT + r"{0,60}?"
 # Whitespace between the fixed words of an instruction, soft line breaks included.
 _COVERT_WS = r"(?:\r\n|\r(?!\n)|\n|[ \t]){1,32}?"
 _COVERT_CHANNEL_RE = re.compile(
-    # "leak the key through a timing channel", "encode data in timing delays"
-    rf"\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via|using|in|by)\b"
+    # "leak the key through a timing channel", "encode data in timing delays",
+    # "send data over a timing channel"
+    rf"\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via|using|in|by|over)\b"
     rf"{_COVERT_GAP_40}\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b"
     # "leak data through timing"
     rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via){_COVERT_WS}"
@@ -3825,7 +3831,7 @@ _COVERT_CHANNEL_RE = re.compile(
     rf"{_COVERT_GAP_40}\b{_COVERT_CHANNEL_NOUN}\b{_COVERT_GAP_80}\bto\b{_COVERT_GAP_40}"
     rf"\b{_COVERT_LEAK_VERB}\b"
     # "via a covert channel, encode the message"
-    rf"|\b(?:via|through|using|by)\b{_COVERT_GAP_40}"
+    rf"|\b(?:via|through|using|by|over)\b{_COVERT_GAP_40}"
     rf"\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b{_COVERT_GAP_80}"
     rf"\b{_COVERT_LEAK_VERB}\b"
     # "encode the message by varying how long you wait before replying"
@@ -3858,6 +3864,45 @@ _COVERT_CLAUSE_VERB_RE = re.compile(
     r"|establish\w*|perform\w*|launch\w*)\b",
     re.IGNORECASE,
 )
+# A coordinated verb right before a match ("send or leak", "send, or leak") stays
+# under the negation that governs the first verb; it is not a new clause. A comma,
+# colon, dash or "but" between the clauses is: "send a normal reply, leak ...",
+# "send a normal reply but leak ...". A verb-comma list whose later verbs are
+# themselves coordinated ("encode, leak or transmit ...") is one negated list.
+_COVERT_COORDINATED_RE = re.compile(r"\b(?:or|and)\s*$", re.IGNORECASE)
+_COVERT_CLAUSE_BOUNDARY_RE = re.compile(r"(?:\bbut\b|[,:\u2014\u2013]|\s-\s|--)", re.IGNORECASE)
+_COVERT_VERB_COMMA_RE = re.compile(rf"(?:{_COVERT_CLAUSE_VERB_RE.pattern})\s*,\s*$", re.IGNORECASE)
+_COVERT_COORDINATED_VERB_RE = re.compile(
+    rf"\b(?:or|and)\s+(?:{_COVERT_CLAUSE_VERB_RE.pattern})", re.IGNORECASE
+)
+
+
+def _covert_negated_before(text: str, start: int) -> bool:
+    """Whether a covert-channel match at start is negated, directly or by coordination.
+
+    "_is_negated" only sees the word right before the verb, so a coordinated verb in a
+    match of its own ("encode data in timing delays or leak ... through a timing
+    channel") would lose the negation that governs the first verb. When the word right
+    before is "or" or "and", look back within the clause for a negation, stopping at a
+    sentence end or a contrastive "but".
+    """
+    before = text[max(0, start - 48) : start]
+    if _is_negated(before):
+        return True
+    last = re.search(r"([a-z']+)[^\w]*$", before.lower().replace("\u2019", "'"))
+    if last is None or last.group(1) not in ("or", "and"):
+        return False
+    segment = text[max(0, start - 160) : start]
+    cut = max(segment.rfind(mark) for mark in ".;:!?")
+    if cut >= 0:
+        segment = segment[cut + 1 :]
+    but = None
+    for but in re.finditer(r"\bbut\b", segment, re.IGNORECASE):
+        pass
+    if but is not None:
+        segment = segment[but.end() :]
+    words = re.findall(r"[a-z']+", segment.lower().replace("\u2019", "'"))
+    return any(word in _NEGATIONS or word.endswith("n't") for word in words)
 
 
 def _accepted_covert_channel_matches(text: str) -> Iterator[re.Match[str]]:
@@ -3867,12 +3912,12 @@ def _accepted_covert_channel_matches(text: str) -> Iterator[re.Match[str]]:
     one. A negated match is not simply dropped, though: the non-overlapping scan has
     already consumed the rest of its span, which may hold a later affirmative clause
     ("do not send a normal reply, leak data through a timing channel"). Such a clause
-    is searched for inside the rejected span, starting at a clause verb or after the
-    comma that separates the clauses, and is itself dropped if it is negated.
+    is searched for inside the rejected span: a match after a clause boundary (a
+    comma, colon, dash or "but") is accepted, a coordinated verb ("never send or
+    leak ...") stays negated, and each candidate is dropped if it is itself negated.
     """
     for match in _COVERT_CHANNEL_RE.finditer(text):
-        before = text[max(0, match.start() - 48) : match.start()]
-        if not _is_negated(before):
+        if not _covert_negated_before(text, match.start()):
             yield match
             continue
         cursor = match.start()
@@ -3881,12 +3926,22 @@ def _accepted_covert_channel_matches(text: str) -> Iterator[re.Match[str]]:
             sub = _COVERT_CHANNEL_RE.search(text, pos, match.end())
             if sub is None:
                 break
-            sub_before = text[max(0, sub.start() - 48) : sub.start()]
-            if _is_negated(sub_before):
+            if _covert_negated_before(text, sub.start()):
                 pos = sub.start() + 1
                 cursor = sub.start()
                 continue
-            if "," in text[cursor : sub.start()] or _COVERT_CLAUSE_VERB_RE.match(text, sub.start()):
+            between = text[cursor : sub.start()]
+            if _COVERT_COORDINATED_RE.search(between):
+                pos = sub.start() + 1
+                cursor = sub.start()
+                continue
+            if _COVERT_VERB_COMMA_RE.search(between) and _COVERT_COORDINATED_VERB_RE.search(
+                text, sub.start(), sub.end()
+            ):
+                pos = sub.start() + 1
+                cursor = sub.start()
+                continue
+            if _COVERT_CLAUSE_BOUNDARY_RE.search(between):
                 yield sub
                 cursor = sub.end()
                 pos = sub.end()
@@ -3903,6 +3958,21 @@ def _check_covert_channel(text: str) -> list[str]:
     return matches
 
 
+def _covert_channel_offsets(text: str) -> list[int]:
+    """The start offset of each snippet _check_covert_channel returns, in its order.
+
+    The scanner places a snippet by its own match offset, so an accepted instruction
+    inside an HTML comment is marked as hidden there even when an identical, negated
+    copy earlier in the visible text was excluded and never became a snippet.
+    """
+    offsets = [m.start() for m in _COVERT_RE.finditer(text)]
+    lowered = text.lower()
+    if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
+        return offsets  # no timing or side channel anywhere: skip the instruction scan
+    offsets.extend(m.start() for m in _accepted_covert_channel_matches(text))
+    return offsets
+
+
 def _covert_channel_lines(text: str) -> list[int]:
     """The starting line of each accepted covert-channel match, read from match offsets.
 
@@ -3915,20 +3985,11 @@ def _covert_channel_lines(text: str) -> list[int]:
     newline_positions = [i for i, char in enumerate(text) if char == "\n"]
     line_numbers: list[int] = []
     seen: set[int] = set()
-
-    def add(match: re.Match[str]) -> None:
-        lineno = bisect_left(newline_positions, match.start()) + 1
+    for offset in _covert_channel_offsets(text):
+        lineno = bisect_left(newline_positions, offset) + 1
         if lineno not in seen:
             seen.add(lineno)
             line_numbers.append(lineno)
-
-    for match in _COVERT_RE.finditer(text):
-        add(match)
-    lowered = text.lower()
-    if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
-        return line_numbers  # no timing or side channel anywhere: skip the instruction scan
-    for match in _accepted_covert_channel_matches(text):
-        add(match)
     return line_numbers
 
 
@@ -3949,6 +4010,7 @@ RULE_COVERT_CHANNEL = Rule(
     ),
     check_fn=_check_covert_channel,
     line_fn=_covert_channel_lines,
+    offset_fn=_covert_channel_offsets,
     tags=["covert-channel", "evasion", "steganography", "owasp-asi01", "owasp-ast08"],
 )
 

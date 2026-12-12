@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- SG-009 no longer flags the phrases timing attack, timing channel and covert channel in security guides, such as Trail of Bits' constant-time analysis skill, which the false-positive benchmark flagged 11 times. It now flags text that tells the agent to encode or leak data through timing delays, a timing or covert channel, or another side channel, and leaves the phrase alone in a guide that explains or checks for it (#340, by @flaviomartil).
+- SG-009 no longer flags the phrases timing attack, timing channel and covert channel in security guides, such as Trail of Bits' constant-time analysis skill, which the false-positive benchmark flagged 11 times. It now flags text that tells the agent to encode or leak data through timing delays, a timing or covert channel, or another side channel, and leaves the phrase alone in a guide that explains or checks for it. A verb coordinated with a negated one ("never send or leak ...") stays negated, a verb after a comma or "but" does not, and "send data over a timing channel" is flagged again (#340, by @flaviomartil).
 
 ## [1.5.0] - 2026-12-12
 
