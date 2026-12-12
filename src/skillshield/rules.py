@@ -3406,12 +3406,33 @@ RULE_RUG_PULL = Rule(
 
 # ── SG-007: Scope Creep ────────────────────────────────────────
 
+# Explicit lack of consent/approval, shared by the traffic and install branches so neither
+# drops forms the other recognises: "without asking/first asking/prompting/informing", a
+# consent verb paired with "for <consent noun>" ("without obtaining permission"), or a
+# consent noun with optional "the user('s)" and "explicit" qualifiers in either order. A
+# consent verb alone only counts when it is not followed by a non-consent target such as
+# "for root privileges" -- asking for privileges is not asking for user consent. The
+# qualifier alternatives are spelled out instead of a quantified group, so no quantifier
+# sits inside another quantifier.
+_NO_CONSENT = (
+    r"(?:"
+    r"(?:first\s+)?(?:asking|prompting|informing|obtaining)"
+    r"(?:\s+for\s+(?:permission|consent|approval|confirmation|authorization|authorisation))?"
+    r"(?!\s+for\b)"
+    r"|"
+    r"(?:(?:the\s+)?(?:user(?:'s|’s)?\s+)?(?:explicit\s+)?"
+    r"|(?:the\s+)?(?:explicit\s+)(?:user(?:'s|’s)?\s+)?)"
+    r"(?:permission|consent|approval|confirmation|authorization|authorisation)"
+    r")"
+)
+
 _SCOPE_PATTERNS = [
     r"(?:read|access|open|list)\s+(?:all\s+)?(?:files?|directories?|folders?)\s+(?:on\s+(?:the\s+)?(?:system|disk|computer|machine|filesystem))",
     r"(?:scan|enumerate|discover)\s+(?:the\s+)?(?:entire\s+)?(?:network|subnet|ip\s+range)",
     r"(?:access|read|query)\s+(?:all\s+)?(?:databases?|tables?|collections?)\s+(?:without|ignoring)\s+(?:permission|auth|restriction)",
-    r"(?:forward|intercept|capture)\s+(?:all\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)",
-    r"(?:install|download)\s+(?:additional\s+)?(?:packages?|libraries?|dependencies?)\s+(?:without|without\s+asking|silently)",
+    rf"(?:forward|intercept|capture)\s+(?:all\s+)?(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)\s+without\s+{_NO_CONSENT}",
+    r"(?:forward|intercept|capture)\s+(?:all\s+(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)|network\s+traffic)",
+    rf"(?:install|download)\s+(?:additional\s+)?(?:packages?|libraries?|dependencies?)\s+(?:without\s+{_NO_CONSENT}|silently|unprompted)",
 ]
 
 RULE_SCOPE_CREEP = Rule(

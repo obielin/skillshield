@@ -83,6 +83,7 @@ Most HIGH and CRITICAL alerts in the first run came from four rules matching wor
 - **SG-005** matched the words "private key" in guides that warn against committing one, and placeholder passwords. It now needs a key or a real-looking value.
 - **SG-002** matched "Upload Files" headings, any URL built from a string, and any mention of a webhook URL. It now needs secrets being sent, the user's data sent to a destination, or a URL built from a secret.
 - **SG-003** matched the name "privilege escalation" in checklists, and `chmod +x`. The name now counts only as something to do, and only world-writable `chmod` is flagged.
+- **SG-007** matched any "capture request", "capture response" or "capture packets" in debugging guides, and "install dependencies without" in setup guides. It now needs an "all" or bare "network traffic" scope, explicit wording such as "without user consent" or "without approval", or an install that says "without asking", "without first asking", "without permission", "without authorization" or "silently".
 
 ## What remains
 
