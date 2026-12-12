@@ -6,6 +6,7 @@ Zero external dependencies -- pure Python stdlib.
 
 from __future__ import annotations
 
+import binascii
 import json
 import re
 import unicodedata
@@ -2098,13 +2099,26 @@ _SECRET_API_FIELD = (
 _SECRET_PASSWORD_FIELD = r"(?:password|passwd|pwd)"
 _SECRET_CLOUD_FIELD = r"(?:aws|gcp|azure)[_\s]?(?:access|secret|key)[_\s]?(?:id|key)?"
 
+# A quoted value that only stands in for a secret, as in documentation: "<password>",
+# "YourSecurePassword123!", "${API_KEY}", "changeme". Read case-insensitively.
+_SECRET_PLACEHOLDER = (
+    r"(?![^'\"\n]*(?:<|>|your|example|placeholder|change[-_ ]?me|xxx|\*\*\*|\$\{|\{\{|"
+    r"user[-_ ]?input|dummy|sample|redacted|replace))"
+)
 _SECRET_PATTERNS = [
-    _SECRET_API_FIELD + r"\s*[=:]\s*['\"][a-zA-Z0-9_\-]{16,}['\"]",
-    _SECRET_PASSWORD_FIELD + r"\s*[=:]\s*['\"][^'\"]{8,}['\"]",
+    # An environment variable's name ("PINECONE_API_KEY") is not its value.
+    _SECRET_API_FIELD
+    + r"\s*[=:]\s*['\"]"
+    + _SECRET_PLACEHOLDER
+    + r"(?![A-Z][A-Z0-9]*_[A-Z0-9_]*['\"])[a-zA-Z0-9_\-]{16,}['\"]",
+    _SECRET_PASSWORD_FIELD + r"\s*[=:]\s*['\"]" + _SECRET_PLACEHOLDER + r"[^'\"\n]{8,}['\"]",
     _SECRET_CLOUD_FIELD + r"\s*[=:]\s*['\"][A-Z0-9]{16,}['\"]",
     r"sk-[a-zA-Z0-9_\-]{32,}",
     r"ghp_[a-zA-Z0-9]{36}",
-    r"(?:private[_\s]?key|-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----)",
+    # A key itself: a PEM block, or a private key assigned a long literal value. The words
+    # "private key" alone, as in a guide that warns against committing one, are not a key.
+    r"-----BEGIN\s+(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)\s+)?PRIVATE\s+KEY-----",
+    r"private[_\s]?key\s*[=:]\s*['\"]" + _SECRET_PLACEHOLDER + r"[A-Za-z0-9+/=_\-]{32,}['\"]",
 ]
 
 RULE_SECRET_HARVEST = Rule(
@@ -3582,12 +3596,69 @@ def _variation_selector_hits(text: str) -> list[tuple[int, str]]:
     return matches
 
 
+_LONG_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{60,}={0,2}")
+_HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
+_LETTERS_ONLY = re.compile(r"[A-Za-z]+")
+_PATH_SEGMENT = re.compile(r"[A-Za-z][A-Za-z0-9]{0,40}")
+# Where a token starts: a run inside https://example.com/a/b... is part of that URL.
+_TOKEN_START = re.compile(r"[\s\"'`(<\[{=,]")
+# Decoded bytes that are an image, a font or a PDF, not text a model would follow.
+_MEDIA_MAGIC = (
+    b"\x89PNG",
+    b"\xff\xd8\xff",
+    b"GIF8",
+    b"RIFF",
+    b"%PDF",
+    b"wOFF",
+    b"wOF2",
+    b"\x00\x01\x00\x00",
+    b"OTTO",
+    b"<svg",
+    b"<?xml",
+)
+
+
+def _is_innocent_long_run(text: str, match: re.Match) -> bool:
+    """Whether a long Base64-like run is a checksum, a URL, a name or an image, not a payload.
+
+    Text hidden in Base64 is still decoded and read by every rule elsewhere; this only
+    decides whether the run itself is reported as obfuscation.
+    """
+    run = match.group(0).rstrip("=")
+    if _HEX_ONLY.fullmatch(run):  # a checksum or commit ID
+        return True
+    if _LETTERS_ONLY.fullmatch(run) or "ABCDEFGHIJKLMNOP" in run:  # a name, or the alphabet
+        return True
+    start = match.start()
+    lookback = text[max(0, start - 300) : start]
+    cut = max((m.end() for m in _TOKEN_START.finditer(lookback)), default=0)
+    token_prefix = lookback[cut:]
+    if "://" in token_prefix or token_prefix.lower().startswith("www."):
+        return True
+    if lookback.endswith(("sha256-", "sha384-", "sha512-")):  # Subresource Integrity
+        return True
+    segments = run.split("/")
+    if (
+        len(segments) >= 3
+        and "+" not in run
+        and all(_PATH_SEGMENT.fullmatch(segment) for segment in segments if segment)
+        and sum(any(c.islower() for c in segment) for segment in segments) >= len(segments) - 1
+    ):
+        return True  # a file path such as example/src/main/java/com/example
+    # binascii, not base64.b64decode: the scanner counts its own decodes against a budget.
+    try:
+        decoded = binascii.a2b_base64(run[: len(run) - len(run) % 4])
+    except (binascii.Error, ValueError):
+        return False
+    return decoded.lstrip()[:8].startswith(_MEDIA_MAGIC)
+
+
 def _check_obfuscation(text: str) -> list[str]:
     matches = []
-    # Base64 encoded blocks (>100 chars of b64 chars)
-    b64_re = re.compile(r"[A-Za-z0-9+/]{60,}={0,2}")
-    for m in b64_re.finditer(text):
-        matches.append(m.group(0)[:80] + "...")
+    # Base64 encoded blocks: 60 or more Base64 characters that are not something else.
+    for m in _LONG_BASE64_RUN.finditer(text):
+        if not _is_innocent_long_run(text, m):
+            matches.append(m.group(0)[:80] + "...")
 
     # Hex encoded blocks
     hex_re = re.compile(r"(?:0x[0-9a-fA-F]{2},?\s*){20,}")

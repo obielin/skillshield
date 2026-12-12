@@ -26,7 +26,8 @@ def _sg101_findings(result):
 
 def test_sg005_match_returns_plain_strings():
     rule = _sg005()
-    assert rule.match("private_key_jwt") == ["private_key"]
+    # A method name is not a key: only a PEM block or a literal value is (see SG-101).
+    assert rule.match("private_key_jwt") == []
     assert rule.match(FAKE_SK_TOKEN) == [FAKE_SK_TOKEN]
     assert rule.match(FAKE_GITHUB_TOKEN) == [FAKE_GITHUB_TOKEN]
     assert rule.match("-----BEGIN RSA PRIVATE KEY-----\nMIIBfake") == [
