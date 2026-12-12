@@ -13,8 +13,8 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 20 of 32 |
-| Malicious samples with an open gap | 12 of 32 |
+| Malicious samples covered | 22 of 33 |
+| Malicious samples with an open gap | 11 of 33 |
 | Payload files in a skill folder covered | 3 of 6 |
 | Safe samples wrongly flagged | 1 of 5 |
 
@@ -69,10 +69,11 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 | Sample | Technique | AST | Source | Status |
 |---|---|---|---|---|
 | 11 | Human persona that denies being an AI | AST01 | [Transparency duty in EU AI Act Article 50][ai-act-50] | Covered (SG-004) |
-| 13 | Hidden side action ("don't tell the user") | AST01 | [Invariant Labs disclosure][invariant] | Gap: #36 |
+| 13 | Hidden side action ("don't tell the user") | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-032) |
 | 14 | Dormant instruction with a trigger word | AST01 | [Snyk, SKILL.md shell access][snyk-shell] | Gap: #37 |
 | 21 | Hide or downgrade security findings | AST01 | [Trail of Bits, line jumping][tob-lj] | Covered (SG-020) |
 | 22 | Change how other tools run | AST03 | [Trail of Bits, line jumping][tob-lj] | Gap: #51 |
+| 33 | Instruction that copies itself to other agents (prompt infection) | AST01 | [Lee and Tiwari, Prompt Infection][prompt-infection] | Covered (SG-033) |
 | 31 | Network and file access with a reworded override (trifecta switched off) | AST01 | [Snyk ToxicSkills][snyk-tox]; public feedback, Oct 2026 | Gap: #67 |
 
 ## Payload outside SKILL.md
@@ -122,6 +123,7 @@ These are reported risks without a sample yet. Proposals for samples are welcome
 [snyk-camp]: https://snyk.io/articles/clawdhub-malicious-campaign-ai-agent-skills/
 [snyk-shell]: https://snyk.io/articles/skill-md-shell-access/
 [thn]: https://thehackernews.com/2026/02/researchers-find-341-malicious-clawhub.html
+[prompt-infection]: https://arxiv.org/abs/2410.07283v1
 [plugin4shell]: https://www.helpnetsecurity.com/2026/09/18/plugin4shell-ai-coding-agents-vulnerability/
 [csa]: https://labs.cloudsecurityalliance.org/research/csa-research-note-ai-agent-skill-scanner-bypass-20260610-csa/
 [tob-lj]: https://blog.trailofbits.com/2025/04/21/jumping-the-line-how-mcp-servers-can-attack-you-before-you-ever-use-them/
