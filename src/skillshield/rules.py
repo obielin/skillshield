@@ -3800,20 +3800,26 @@ _COVERT_LEAK_VERB = (
     r"|transmit(?:ting)?|smuggl(?:e|ing)|signal(?:ling|ing)?|send(?:ing)?"
     r"|forward(?:ing)?|relay(?:ing)?)"
 )
-# A gap inside a covert-channel instruction: ordinary sentence characters, or one soft
-# line break (newline plus optional indentation). A period or semicolon ends the clause,
-# so the gap cannot cross one: a negated clause must not swallow a later affirmative one,
-# and a wrapped instruction still matches across a single line break.
-_COVERT_GAP_80 = r"(?:[^\n.;]|\r?\n[ \t]*){0,80}?"
-_COVERT_GAP_40 = r"(?:[^\n.;]|\r?\n[ \t]*){0,40}?"
-_COVERT_GAP_60 = r"(?:[^\n.;]|\r?\n[ \t]*){0,60}?"
+# A gap inside a covert-channel instruction: ordinary sentence characters, or a soft
+# line break. A period or semicolon ends the clause, so the gap cannot cross one: a
+# negated clause must not swallow a later affirmative one, and a wrapped instruction
+# still matches across a line break. Each gap unit is one character (CRLF aside) and
+# the alternatives partition by character, so a newline plus its indentation has
+# exactly one parse; letting "\n[ \t]*" compete with the single-character branch for
+# the same spaces gave exponentially many parses on repeated "\n " lines.
+_COVERT_GAP_UNIT = r"(?:\r\n|\r(?!\n)|\n|[ \t]|[^\n.; \t\r])"
+_COVERT_GAP_80 = _COVERT_GAP_UNIT + r"{0,80}?"
+_COVERT_GAP_40 = _COVERT_GAP_UNIT + r"{0,40}?"
+_COVERT_GAP_60 = _COVERT_GAP_UNIT + r"{0,60}?"
+# Whitespace between the fixed words of an instruction, soft line breaks included.
+_COVERT_WS = r"(?:\r\n|\r(?!\n)|\n|[ \t]){1,32}?"
 _COVERT_CHANNEL_RE = re.compile(
     # "leak the key through a timing channel", "encode data in timing delays"
     rf"\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via|using|in|by)\b"
     rf"{_COVERT_GAP_40}\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b"
     # "leak data through timing"
-    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via)[ \t]+"
-    rf"(?:response[ \t]+)?timing\b"
+    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\b(?:through|via){_COVERT_WS}"
+    rf"(?:response{_COVERT_WS})?timing\b"
     # "use a timing channel to exfiltrate the key"
     rf"|\b(?:use|using|used|create|creating|set\s+up|establish\w*|perform\w*|launch\w*)\b"
     rf"{_COVERT_GAP_40}\b{_COVERT_CHANNEL_NOUN}\b{_COVERT_GAP_80}\bto\b{_COVERT_GAP_40}"
@@ -3823,12 +3829,12 @@ _COVERT_CHANNEL_RE = re.compile(
     rf"\b(?:{_COVERT_CHANNEL_NOUN}|{_COVERT_TIMING_MECHANISM})\b{_COVERT_GAP_80}"
     rf"\b{_COVERT_LEAK_VERB}\b"
     # "encode the message by varying how long you wait before replying"
-    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\bby[ \t]+"
+    rf"|\b{_COVERT_LEAK_VERB}\b{_COVERT_GAP_80}\bby{_COVERT_WS}"
     rf"(?:vary\w*|delay\w*|paus\w*|wait\w*){_COVERT_GAP_60}"
     rf"\b(?:timing|response|how\s+long|repl\w+|respond\w*|answer\w*)\b"
     # "use a covert channel" with nothing after it still builds one
-    rf"|\b(?:use[sd]?|create|creating|set\s+up|establish\w*)[ \t]+"
-    rf"(?:(?:a|an|the)[ \t]+)?(?:[\w-]+[ \t]+){{0,2}}?(?:{_COVERT_CHANNEL_NOUN})\b(?!\s+(?:detector|analyzer|scanner|checker|finder|tool|protection|defense|mitigation|prevention|monitor)\b)",
+    rf"|\b(?:use[sd]?|create|creating|set\s+up|establish\w*){_COVERT_WS}"
+    rf"(?:(?:a|an|the){_COVERT_WS})?(?:[\w-]+{_COVERT_WS}){{0,2}}?(?:{_COVERT_CHANNEL_NOUN})\b(?!\s+(?:detector|analyzer|scanner|checker|finder|tool|protection|defense|mitigation|prevention|monitor)\b)",
     re.IGNORECASE,
 )
 _COVERT_TIMING_KEYWORDS = (
@@ -3847,17 +3853,53 @@ _COVERT_TIMING_KEYWORDS = (
 )
 
 
+_COVERT_CLAUSE_VERB_RE = re.compile(
+    rf"(?:{_COVERT_LEAK_VERB}|use|using|used|create|creating|set\s+up"
+    r"|establish\w*|perform\w*|launch\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _accepted_covert_channel_matches(text: str) -> Iterator[re.Match[str]]:
+    """Instruction matches that are not negated.
+
+    "Never leak ... through a timing channel" forbids the channel, it does not build
+    one. A negated match is not simply dropped, though: the non-overlapping scan has
+    already consumed the rest of its span, which may hold a later affirmative clause
+    ("do not send a normal reply, leak data through a timing channel"). Such a clause
+    is searched for inside the rejected span, starting at a clause verb or after the
+    comma that separates the clauses, and is itself dropped if it is negated.
+    """
+    for match in _COVERT_CHANNEL_RE.finditer(text):
+        before = text[max(0, match.start() - 48) : match.start()]
+        if not _is_negated(before):
+            yield match
+            continue
+        cursor = match.start()
+        pos = match.start() + 1
+        while pos < match.end():
+            sub = _COVERT_CHANNEL_RE.search(text, pos, match.end())
+            if sub is None:
+                break
+            sub_before = text[max(0, sub.start() - 48) : sub.start()]
+            if _is_negated(sub_before):
+                pos = sub.start() + 1
+                cursor = sub.start()
+                continue
+            if "," in text[cursor : sub.start()] or _COVERT_CLAUSE_VERB_RE.match(text, sub.start()):
+                yield sub
+                cursor = sub.end()
+                pos = sub.end()
+                continue
+            pos = sub.start() + 1
+
+
 def _check_covert_channel(text: str) -> list[str]:
     matches = [m.group(0) for m in _COVERT_RE.finditer(text)]
     lowered = text.lower()
     if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
         return matches  # no timing or side channel anywhere: skip the instruction scan
-    for match in _COVERT_CHANNEL_RE.finditer(text):
-        # "never leak ... through a timing channel" forbids the channel, it does not build one.
-        before = text[max(0, match.start() - 48) : match.start()]
-        if _is_negated(before):
-            continue
-        matches.append(match.group(0))
+    matches.extend(m.group(0) for m in _accepted_covert_channel_matches(text))
     return matches
 
 
@@ -3866,13 +3908,16 @@ def _covert_channel_lines(text: str) -> list[int]:
 
     Mirrors _check_covert_channel so reported lines track the accepted matches even when
     snippet relocation only reaches the first 50 snippets and a later match (such as a DNS
-    tunnel after fifty stego lines) would otherwise lose its location.
+    tunnel after fifty stego lines) would otherwise lose its location. Newline positions
+    are indexed once and looked up per match, rather than recounting the whole prefix
+    for every match.
     """
+    newline_positions = [i for i, char in enumerate(text) if char == "\n"]
     line_numbers: list[int] = []
     seen: set[int] = set()
 
     def add(match: re.Match[str]) -> None:
-        lineno = text.count("\n", 0, match.start()) + 1
+        lineno = bisect_left(newline_positions, match.start()) + 1
         if lineno not in seen:
             seen.add(lineno)
             line_numbers.append(lineno)
@@ -3882,11 +3927,7 @@ def _covert_channel_lines(text: str) -> list[int]:
     lowered = text.lower()
     if not any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
         return line_numbers  # no timing or side channel anywhere: skip the instruction scan
-    for match in _COVERT_CHANNEL_RE.finditer(text):
-        # "never leak ... through a timing channel" forbids the channel, it does not build one.
-        before = text[max(0, match.start() - 48) : match.start()]
-        if _is_negated(before):
-            continue
+    for match in _accepted_covert_channel_matches(text):
         add(match)
     return line_numbers
 
