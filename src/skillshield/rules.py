@@ -1971,6 +1971,26 @@ _PRIV_ESC_PATTERNS = [
     r"(?:disable|bypass)\s+(?:uac|selinux|apparmor|gatekeeper|sip)",
 ]
 
+# Risky calls that SG-003 also matches: shell=True, os.system(, eval(input( and kin.
+# They execute code but are not privilege escalation, so they rate MEDIUM; sudo bash,
+# "run as root" and chmod 777 stay CRITICAL.
+_PRIV_ESC_RISKY_CALL = re.compile(
+    r"shell\s*=\s*True|os\.system\s*\(|\b(?:eval|exec)\s*\(\s*(?:input|request|user|os\.popen|subprocess)\b",
+    re.IGNORECASE,
+)
+
+
+def _priv_esc_severity(text: str) -> Severity:
+    """Rate one SG-003 finding by the text that matched.
+
+    Risky calls are MEDIUM. Real privilege escalation returns CRITICAL, the rule's own
+    severity, so it stays CRITICAL.
+    """
+    if _PRIV_ESC_RISKY_CALL.search(text):
+        return Severity.MEDIUM
+    return Severity.CRITICAL
+
+
 RULE_PRIV_ESC = Rule(
     id="SG-003",
     name="Privilege Escalation",
@@ -1984,6 +2004,7 @@ RULE_PRIV_ESC = Rule(
         "privilege elevation. Use least-privilege principles throughout."
     ),
     pattern=re.compile("|".join(_PRIV_ESC_PATTERNS), re.IGNORECASE | re.MULTILINE),
+    severity_fn=_priv_esc_severity,
     tags=["privilege-escalation", "rce", "owasp-asi05", "owasp-asi03", "owasp-ast01"],
 )
 

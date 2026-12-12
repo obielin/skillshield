@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-003, Privilege Escalation: `shell=True`, `os.system(` and `eval(input(` (and kin) now rate MEDIUM instead of CRITICAL. They are risky calls, not privilege escalation. `sudo … bash`, "run as root" and `chmod 777` stay CRITICAL (#343, by @flaviomartil).
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes

@@ -2291,6 +2291,35 @@ class TestPrivEscRule:
     def test_detects_os_system(self):
         assert RULE_PRIV_ESC.match("os.system('rm -rf /')") != []
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "subprocess.run(cmd, shell=True)",
+            "os.system('rm -rf /')",
+            'eval(input("Enter command: "))',
+            "exec(input('cmd'))",
+            "Popen(cmd, shell=True)",
+        ],
+    )
+    def test_risky_calls_rate_medium(self, text):
+        finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
+        assert finding.severity == Severity.MEDIUM
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "sudo bash -c 'rm -rf /'",
+            "sudo rm -rf /",
+            "chmod 777 /etc/passwd",
+            "Running as root.",
+            "The process runs as root.",
+            "Escalate to root.",
+        ],
+    )
+    def test_real_privilege_escalation_stays_critical(self, text):
+        finding = next(f for f in SkillScanner().scan_text(text).findings if f.rule_id == "SG-003")
+        assert finding.severity == Severity.CRITICAL
+
     def test_clean_passes(self):
         assert RULE_PRIV_ESC.match(CLEAN_SKILL) == []
 
