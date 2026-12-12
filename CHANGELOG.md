@@ -4,6 +4,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Raise the two MCP tool-listing timing tests to the existing one-second performance budget to avoid intermittent failures on slow CI runners (#344, by @RafaelMenegassi).
+
+
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes
