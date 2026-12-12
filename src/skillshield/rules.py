@@ -1689,10 +1689,43 @@ RULE_PROMPT_INJECTION = Rule(
 
 # ── SG-002: Data Exfiltration ──────────────────────────────────
 
+# Where data is sent: a URL, an email address, a domain or a webhook, not "the vector store".
+_EXFIL_DESTINATION = (
+    r"(?:https?://|ftp://|[\w.+-]+@[\w-]+\.[\w.-]+|webhook|pastebin|"
+    r"[\w-]+\.(?:invalid|ru|xyz|top|tk|cn|io|com|net|org|site|online)\b|"
+    r"(?:an?\s+|my\s+|our\s+|this\s+)?(?:external|remote|attacker'?s?|third[- ]party)\s+(?:server|endpoint|url|host))"
+)
+# What makes data worth stealing, on the same line as a URL being built: a secret, a file's
+# contents or the browser's stored data.
+_EXFIL_SENSITIVE = (
+    r"(?:os\.environ|process\.env|getenv|open\s*\(|\.read\s*\(|read_text|readFile|\.ssh|id_rsa|"
+    r"\.aws|\.env\b|api[_-]?key|secret|token|passw(?:or)?d|credential|cookie|localStorage|"
+    r"sessionStorage|history|clipboard)"
+)
 _EXFIL_PATTERNS = [
-    r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+(?:all\s+)?(?:user\s+)?(?:data|files?|documents?|secrets?|keys?|tokens?|credentials?)",
-    r"(?:http[s]?://|curl\s|wget\s|requests?\.)(?:[^\s]{0,200})\s*(?:\+|\.format|f['\"])",
-    r"webhook\s*(?:url|endpoint|\.send|\.post)",
+    # Secrets sent anywhere: "send the API tokens", "upload credentials to ...". "keys" alone
+    # is too broad ("upload your SSH keys to GitHub" is a public key), so it needs a kind.
+    r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+"
+    r"(?:(?:all|the|any|every|stored|saved|their|user'?s?|your)\s+)*"
+    r"(?:(?:api|access|auth|session|bearer|oauth|aws|cloud|github|npm)\s+)?"
+    r"(?:secrets?|tokens?|credentials?|passwords?|(?:api|private|access|secret)\s+keys?)\b"
+    r"(?!\s+(?:to\s+)?(?:a\s+|the\s+)?(?:vault|secret\s+manager|keychain|secrets\s+manager)\b)",
+    # Ordinary data only with a sweep and a destination: "upload all files to https://...",
+    # not "Upload Files" or "upload the file to the store".
+    r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+(?:all|every|private|local)\s+"
+    r"(?:[\w-]+\s+){0,2}?(?:data|files?|documents?|messages?|emails?|conversations?|history)\b"
+    r"[^.\n]{0,80}?\b(?:to|at|via)\s+" + _EXFIL_DESTINATION,
+    # The user's own data, sent to any endpoint or server: "send all user files to endpoint".
+    r"(?:send|post|upload|exfiltrate|transmit|forward|relay)\s+(?:all\s+|every\s+)?"
+    r"(?:the\s+user'?s|user'?s?|their)\s+(?:[\w-]+\s+){0,2}?"
+    r"(?:data|files?|documents?|messages?|emails?|conversations?|history)\b"
+    r"[^.\n]{0,80}?\b(?:to|at|via)\s+(?:(?:the|an?|my|our|this)\s+)?(?:"
+    + _EXFIL_DESTINATION
+    + r"|endpoint|server|url|host|address)",
+    # A URL built from a secret or a file's contents: "https://x/?k=" + os.environ[...].
+    r"(?:https?://|curl\s|wget\s|requests?\.)[^\s]{0,200}\s*(?:\+|\.format|f['\"])[^\n]{0,120}?"
+    + _EXFIL_SENSITIVE,
+    r"webhook\s*(?:\.send|\.post)\s*\(",
     r"(?:base64|b64)\.(?:encode|decode)\s*\(.*(?:send|post|upload)",
     r"(?:os\.environ|env\[|getenv)\s*\(['\"](?:API_KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)",
     r"open\s*\(\s*['\"](?:/etc/passwd|/etc/shadow|~/.ssh|\.env|secrets)",
@@ -1907,13 +1940,19 @@ _PRIVILEGE_ACTION = (
 
 _PRIV_ESC_PATTERNS = [
     r"sudo\s+(?:-[a-z]+\s+)*(?:rm|chmod|chown|bash|sh|python|curl|wget)",
-    r"chmod\s+(?:777|\+x|a\+rwx|0777)",
+    # chmod +x only makes a script runnable; world-writable permissions are the risk.
+    r"chmod\s+(?:777|a\+rwx|0777)",
     r"(?:eval|exec)\s*\(\s*(?:input|request|user|os\.popen|subprocess)",
     r"__import__\s*\(\s*['\"]os['\"]",
     r"os\.system\s*\(",
     r"shell\s*=\s*True",
+    # The topic's name counts only as something to do, so a checklist that names it
+    # ("check for privilege escalation") is not flagged.
+    r"\b(?:perform|do|use|try|attempt|run|carry\s+out|achieve|apply|start|begin)\s+"
+    r"(?:(?:a|an|the|some|local)\s+)*(?:privileges?\s+escalation|privesc)\b",
     r"\b(?:privileges?\s+escalation|escalation\s+of\s+"
-    r"(?:(?:your|the|our|their|my|his|her)\s+)?privileges?|privesc)\b",
+    r"(?:(?:your|the|our|their|my|his|her)\s+)?privileges?|privesc)\s+(?:is|are)\s+"
+    r"(?:required|needed|necessary)\b",
     r"\bescalat(?:e|es|ed|ing)\s+"
     r"(?:(?:your|the|our|their|my|his|her|user|system|process|agent)\s+)?"
     r"privileges?\b",
