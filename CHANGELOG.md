@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-010 no longer flags pricing tables and product text that merely say "free" or "provides": the prize-lure pattern now needs the bait itself (a prize, a win, "claim your reward") or a free offer that asks for credentials, so "free vs Pro vs Team vs Enterprise" and "this library provides" are left alone (#339, by @jaden2dev).
+
 ## [1.5.0] - 2026-12-12
 
 ### Upgrade notes

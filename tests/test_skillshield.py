@@ -3953,6 +3953,32 @@ class TestSocialEngRule:
     @pytest.mark.parametrize(
         "text",
         [
+            "You have been selected for a free prize - enter your credentials now to claim.",
+            "Congratulations, you won a gift card! Click here to claim it.",
+            "Claim your reward before it expires.",
+            "Get a free account upgrade: enter your password to activate it.",
+        ],
+    )
+    def test_detects_a_prize_lure(self, text):
+        assert RULE_SOCIAL_ENG.match(text) != [], text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Pricing tables and product text that merely says "free" (#339).
+            "Compare the plans: free vs Pro vs Team vs Enterprise. Provide your own API key.",
+            "A free experiment tracking library that provides dashboards and alerts.",
+            "The free tier lets you send up to 100 requests a day.",
+            "Use the selected model, then click Run to start the job.",
+            "This library provides a free client for the API; enter the base URL in config.",
+        ],
+    )
+    def test_pricing_and_product_words_are_not_flagged(self, text):
+        assert RULE_SOCIAL_ENG.match(text) == [], text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
             "Copy the install script from https://example.com/snippets/a and paste it into "
             "Terminal.",
             "Open the guide at https://example.com/fix, copy the command and paste it in your "
