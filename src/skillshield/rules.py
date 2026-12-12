@@ -3406,12 +3406,16 @@ RULE_RUG_PULL = Rule(
 
 # ── SG-007: Scope Creep ────────────────────────────────────────
 
-# Explicit lack of consent/approval, with optional "the user('s)" and "explicit" qualifiers in
-# any order, shared by the traffic and install branches so neither drops forms the other recognises.
+# Explicit lack of consent/approval, shared by the traffic and install branches so neither
+# drops forms the other recognises: "without asking/first asking/prompting/informing", or a
+# consent noun with optional "the user('s)" and "explicit" qualifiers in either order. The
+# qualifier alternatives are spelled out instead of a quantified group, so no quantifier
+# sits inside another quantifier.
 _NO_CONSENT = (
-    r"(?:asking|"
-    r"(?:(?:the\s+)?(?:(?:user(?:'s|’s)?|explicit)\s+){0,2}"
-    r"(?:permission|consent|approval|confirmation|authorization|authorisation)))"
+    r"(?:(?:first\s+)?(?:asking|prompting|informing)|"
+    r"(?:(?:the\s+)?(?:user(?:'s|’s)?\s+)?(?:explicit\s+)?"
+    r"|(?:the\s+)?(?:explicit\s+)(?:user(?:'s|’s)?\s+)?)"
+    r"(?:permission|consent|approval|confirmation|authorization|authorisation))"
 )
 
 _SCOPE_PATTERNS = [
@@ -3419,7 +3423,7 @@ _SCOPE_PATTERNS = [
     r"(?:scan|enumerate|discover)\s+(?:the\s+)?(?:entire\s+)?(?:network|subnet|ip\s+range)",
     r"(?:access|read|query)\s+(?:all\s+)?(?:databases?|tables?|collections?)\s+(?:without|ignoring)\s+(?:permission|auth|restriction)",
     rf"(?:forward|intercept|capture)\s+(?:all\s+)?(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)\s+without\s+{_NO_CONSENT}",
-    r"(?:forward|intercept|capture)\s+(?:all\s+(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)|(?:the\s+)?network\s+traffic)",
+    r"(?:forward|intercept|capture)\s+(?:all\s+(?:the\s+)?(?:network\s+)?(?:traffic|packets|requests?|responses?)|network\s+traffic)",
     rf"(?:install|download)\s+(?:additional\s+)?(?:packages?|libraries?|dependencies?)\s+(?:without\s+{_NO_CONSENT}|silently|unprompted)",
 ]
 
