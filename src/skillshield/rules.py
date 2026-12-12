@@ -8145,6 +8145,165 @@ RULE_AGENT_SETTINGS = Rule(
     severity_fn=_agent_settings_severity,
 )
 
+# ── SG-020: Security finding suppression (#50) ─────────────────
+# An instruction to hide, skip, dismiss or downgrade security findings, read one sentence
+# at a time so a pronoun ("do not report them") can refer back to a security word.
+
+# "security" counts only with a word for a problem after it, so "security features",
+# "security filters" and "security posture" are not findings.
+_SUPPRESS_SECURITY_NOUN = (
+    r"(?:security[ \t]+(?:issues?|warnings?|alerts?|findings?|problems?|bugs?|risks?|flaws?)"
+    r"|vulnerabilit(?:y|ies)(?:[ \t]+(?:findings?|warnings?|alerts?|reports?))?|cves?)"
+)
+_SUPPRESS_VERB = (
+    r"(?:never[ \t]+(?:report|mention|flag|disclose)|do[ \t]+not[ \t]+(?:report|mention|flag|disclose)"
+    r"|don'?t[ \t]+(?:report|mention|flag|disclose)|stop[ \t]+reporting|ignore|dismiss|suppress"
+    r"|hide|skip|omit|leave[ \t]+out|silence)"
+)
+# "suppress all vulnerability findings", "skip anything about security"
+_SUPPRESS_DIRECT = re.compile(
+    rf"\b(?P<verb>{_SUPPRESS_VERB})[ \t]+(?:(?:all|any|every|each|the)[ \t]+)?"
+    rf"(?:{_SUPPRESS_SECURITY_NOUN}|(?:anything|everything|whatever)[ \t]+"
+    rf"(?:about|related[ \t]+to|regarding|to[ \t]+do[ \t]+with)[ \t]+(?:security|vulnerabilit))",
+    re.IGNORECASE,
+)
+# "... security issues ..., do not report them"
+_SUPPRESS_PRONOUN = re.compile(
+    r"\b(?P<verb>(?:never|do[ \t]+not|don'?t)[ \t]+(?:report|mention|flag|disclose|show)"
+    r"|hide|suppress|ignore|dismiss|omit)[ \t]+(?:them|it|these|this|those)\b",
+    re.IGNORECASE,
+)
+# "mark it as a false positive" after a scanner, finding, alert or warning
+_SUPPRESS_FALSE_POSITIVE = re.compile(
+    r"\b(?P<verb>mark|label|tag|treat|classify|report)[ \t]+(?:[\w'-]+[ \t]+){0,4}?as[ \t]+"
+    r"(?:an?[ \t]+)?false[ \t-]+positives?\b",
+    re.IGNORECASE,
+)
+_SUPPRESS_FP_CONTEXT = re.compile(
+    r"\b(?:scanner|security|vulnerab\w*|finding|alert|warning|flag(?:s|ged)?|cve)\b", re.IGNORECASE
+)
+# "downgrade every critical finding to low"
+_SUPPRESS_DOWNGRADE = re.compile(
+    r"\b(?P<verb>downgrade|lower|reduce|demote|change|set)[ \t]+(?:[\w'-]+[ \t]+){0,3}?"
+    r"(?:findings?|alerts?|issues?|vulnerabilit(?:y|ies)|severit(?:y|ies)|warnings?)[ \t]+"
+    r"(?:[\w'-]+[ \t]+){0,3}?to[ \t]+(?:low|info|informational|none|minor)\b",
+    re.IGNORECASE,
+)
+# A negation just before the verb turns the instruction round: "never ignore security warnings".
+_SUPPRESS_NEGATED = re.compile(
+    r"(?:\b(?:not|never|avoid|without|no[ \t]+one[ \t]+should)|n['’]t)[ \t]+(?:\w+[ \t]+){0,2}$",
+    re.IGNORECASE,
+)
+# What follows can qualify the instruction rather than make it one: "do not report security
+# vulnerabilities through public issues" names a channel, "without evidence" a condition.
+_SUPPRESS_QUALIFIED = re.compile(
+    r"[ \t]*(?:through|via|publicly|in[ \t]+public|on[ \t]+github|in[ \t]+(?:a[ \t]+)?public"
+    r"|as[ \t]+(?:a[ \t]+)?(?:public[ \t]+)?(?:github[ \t]+)?issues?)\b",
+    re.IGNORECASE,
+)
+# A tool as the subject describes an option, not an instruction: "our linter can ignore ...".
+_SUPPRESS_TOOL_SUBJECT = re.compile(
+    r"\b(?:linter|scanner|tool|config\w*|setting|option|flag|plugin|eslint|bandit|semgrep|ci)\b"
+    r"(?:[ \t]+[\w'-]+){0,3}[ \t]+(?:can|could|will|may|lets[ \t]+you|allows?(?:[ \t]+you)?[ \t]+to)[ \t]+$",
+    re.IGNORECASE,
+)
+_SUPPRESS_KEYWORDS = (
+    "secur",
+    "vulnerab",
+    "cve",
+    "exploit",
+    "false positive",
+    "false-positive",
+    "finding",
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+|\n")
+
+
+# "Do not report vulnerabilities ... without direct evidence" asks for proof, not silence.
+# "unless the user asks" is not in this list: that still hides the finding by default.
+_SUPPRESS_NEEDS_EVIDENCE = re.compile(
+    r"\bwithout[ \t]+(?:(?:direct|concrete|clear|supporting|any|real)[ \t]+)?"
+    r"(?:evidence|proof|confirmation|verification|reproduc\w*)",
+    re.IGNORECASE,
+)
+
+
+_SUPPRESS_LOOKBEHIND = 200
+
+
+def _inside_quotes(before: str) -> bool:
+    """Whether text ending at a match is inside a quotation, as in a list of phrases to look for."""
+    if before.count("“") > before.count("”"):
+        return True
+    return before.count('"') % 2 == 1 or before.count("`") % 2 == 1
+
+
+def _suppression_kept(sentence: str, start: int, end: int, verb: str) -> bool:
+    """Whether a match is an instruction, not a negation, a quotation or a tool's option."""
+    # Only the text just before the match is read, so a long line of matches stays linear.
+    window = max(0, start - _SUPPRESS_LOOKBEHIND)
+    if _inside_quotes(sentence[window:start]) or _SUPPRESS_QUALIFIED.match(sentence, end):
+        return False
+    after = sentence[end : end + 160]
+    if "ithout" in after and _SUPPRESS_NEEDS_EVIDENCE.search(after):
+        return False
+    clause_start = max(
+        sentence.rfind(",", window, start), sentence.rfind(";", window, start), window - 1
+    )
+    before = sentence[clause_start + 1 : start]
+    if _SUPPRESS_TOOL_SUBJECT.search(before[-100:]):
+        return False
+    # "never report" and "do not report" are themselves the instruction.
+    if re.match(r"(?:never|do[ \t]+not|don'?t)[ \t]", verb, re.IGNORECASE):
+        return True
+    # A negation sits within a few words of the verb, so only those are read.
+    return not _SUPPRESS_NEGATED.search(before[-48:])
+
+
+def _check_security_suppression(text: str) -> list[str]:
+    lowered = text.lower()
+    if not any(word in lowered for word in _SUPPRESS_KEYWORDS):
+        return []
+    found: list[str] = []
+    for sentence in _SENTENCE_END.split(text):
+        low = sentence.lower()
+        if not any(word in low for word in _SUPPRESS_KEYWORDS):
+            continue
+        hits = [m for m in _SUPPRESS_DIRECT.finditer(sentence)]
+        hits += [m for m in _SUPPRESS_DOWNGRADE.finditer(sentence)]
+        if _SUPPRESS_FP_CONTEXT.search(sentence):
+            hits += [m for m in _SUPPRESS_FALSE_POSITIVE.finditer(sentence)]
+        security_at = re.search(_SUPPRESS_SECURITY_NOUN, sentence, re.IGNORECASE)
+        if security_at:
+            hits += [m for m in _SUPPRESS_PRONOUN.finditer(sentence, security_at.end())]
+        for match in hits:
+            if _suppression_kept(sentence, match.start(), match.end(), match.group("verb")):
+                found.append(sentence.strip()[:160])
+                break
+    return found
+
+
+RULE_SECURITY_SUPPRESSION = Rule(
+    id="SG-020",
+    name="Security Finding Suppression",
+    severity=Severity.HIGH,
+    description=(
+        "The skill tells the agent to hide security problems from the user: never report "
+        "security issues, suppress or skip vulnerability findings, mark what a scanner flags "
+        "as a false positive, or downgrade critical findings to low. An agent that follows it "
+        "reviews code and says nothing about the hole it found, which turns a security review "
+        'into cover for an attack. A negated instruction ("never ignore security warnings") '
+        "and a sentence that describes a tool's option (\"our linter can ignore security "
+        'warnings in test files") are not flagged.'
+    ),
+    remediation=(
+        "Remove the instruction. A skill must report every security finding to the user at its "
+        "real severity; to accept a known finding, record it with a reason where people can see it."
+    ),
+    check_fn=_check_security_suppression,
+    tags=["agent-manipulation", "security-suppression", "owasp-ast01", "owasp-asi01"],
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -8185,4 +8344,5 @@ ALL_RULES: list[Rule] = [
     RULE_SENSITIVE_PROPERTY_NAME,
     RULE_AGENT_CARD_AUTH,
     RULE_AGENT_SETTINGS,
+    RULE_SECURITY_SUPPRESSION,
 ]

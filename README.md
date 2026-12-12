@@ -58,7 +58,7 @@ An agent skill is a file of instructions or code that an AI agent loads and foll
 - Snyk's ToxicSkills study scanned 3,984 skills from ClawHub and skills.sh. 534 skills (13.4%) had at least one critical issue. 1,467 skills had at least one security issue. Snyk confirmed 76 malicious payloads. [[2]](#sources)
 - The OWASP Agentic Skills Top 10 lists Malicious Skills as AST01 and Supply Chain Compromise as AST02. [[3]](#sources)
 
-skillshield checks for these patterns with 37 rules, 8 of them for MCP server replies saved as `.json` or `.jsonl` files and 1 for saved A2A agent cards. It runs locally and needs no network access.
+skillshield checks for these patterns with 38 rules, 8 of them for MCP server replies saved as `.json` or `.jsonl` files and 1 for saved A2A agent cards. It runs locally and needs no network access.
 
 ## Install
 
@@ -134,7 +134,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 
 ## What it detects
 
-37 rules. SG-101 to SG-108 read MCP server replies saved as `.json` or `.jsonl` files and SG-109 a saved A2A agent card ([MCP servers](docs/mcp.md)). The rest read the files a scan opens, as described below the table:
+38 rules. SG-101 to SG-108 read MCP server replies saved as `.json` or `.jsonl` files and SG-109 a saved A2A agent card ([MCP servers](docs/mcp.md)). The rest read the files a scan opens, as described below the table:
 
 | Rule | Severity | Name |
 |---|---|---|
@@ -157,6 +157,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-017 | HIGH | Git Setting That Runs a Program |
 | SG-018 | MEDIUM | Library Preloaded Into Other Programs |
 | SG-019 | HIGH | Credential Store Access |
+| SG-020 | HIGH | Security Finding Suppression |
 | SG-021 | HIGH | Terminal Escape Codes |
 | SG-022 | MEDIUM | Unpinned Package Runner |
 | SG-023 | HIGH | Write to Shell Startup File |
@@ -176,7 +177,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-108 | HIGH | Schema Property Name Asks for Private Data |
 | SG-109 | MEDIUM | Unsafe Agent Card Endpoint |
 
-SG-001 to SG-013, SG-015 to SG-019, SG-021 to SG-028 and SG-031 are text rules. They read any file you name, whatever its extension, other than compiled Python. In a folder they read the file types listed in [Using SkillShield](docs/usage.md#check-a-skill-before-you-install-it) and `.jsonl` files that hold an MCP reply, and the scan lists the folder's other files as unscanned. SG-014 flags each `.pyc` or `.pyo` file, which the text rules do not read. SG-101 to SG-108 check the structure of a saved MCP listing, and SG-109 the endpoints of a saved A2A agent card. Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
+SG-001 to SG-013, SG-015 to SG-028 and SG-031 are text rules. They read any file you name, whatever its extension, other than compiled Python. In a folder they read the file types listed in [Using SkillShield](docs/usage.md#check-a-skill-before-you-install-it) and `.jsonl` files that hold an MCP reply, and the scan lists the folder's other files as unscanned. SG-014 flags each `.pyc` or `.pyo` file, which the text rules do not read. SG-101 to SG-108 check the structure of a saved MCP listing, and SG-109 the endpoints of a saved A2A agent card. Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
 
 ## Documentation
 
