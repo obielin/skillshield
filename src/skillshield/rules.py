@@ -1744,7 +1744,7 @@ _EXFIL_RE = re.compile("|".join(_EXFIL_PATTERNS), re.IGNORECASE | re.MULTILINE)
 # certificate is expired"). "vault" is handled apart because it is a destination.
 _SAFE_SECRET_CHANNEL_RE = re.compile(
     r"\b(?:over|via|using)\s+(?:TLS|HTTPS|SSL|mTLS)\b"
-    r"|\b(?:in|with|using)\s+an?\s+authorization\s+headers?\b",
+    r"|\b(?:in|with|using)\s+(?:an?|the)\s+authorization\s+headers?\b",
     re.IGNORECASE,
 )
 # A vault as the destination is safe even when it is reached through a URL.
@@ -1849,7 +1849,7 @@ _NEGATIONS = ("never", "not", "cannot")
 _SEND_URL = re.compile(r"https?://\S*", re.IGNORECASE)
 # "to", "into" or "onto" shortly before the URL: "send them to https://...", "post it to the
 # server at https://...". A URL that is only mentioned ("see https://...") is not a destination.
-_DESTINATION_WORD = re.compile(r"(?<!\w)(?:to|into|onto)\b", re.IGNORECASE)
+_DESTINATION_WORD = re.compile(r"(?<!\w)(?:to|into|onto|via)\b", re.IGNORECASE)
 _DESTINATION_REACH = 40
 _SENTENCE_SPLIT = re.compile(r"\n|(?<=[.!?])\s+")
 
@@ -1874,6 +1874,9 @@ def _is_negated_at(text: str, verb_pos: int, sentence_start: int = 0) -> bool:
     words.reverse()
     if words and words[-1] == "ever":
         words.pop()
+    # "not only" is additive, not prohibitive: "not only send ... but also ..." still sends.
+    if len(words) == 2 and words == ["not", "only"]:
+        return False
     # Count every negation in the window: a double negative ("never not send",
     # "cannot not send") makes sending mandatory rather than forbidden.
     negations = sum(1 for word in words if word in _NEGATIONS or word.endswith("n't"))
@@ -1947,31 +1950,49 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
 def _exfil_matches(text: str) -> list[str]:
     spans = _sentence_spans(text)
     starts = [start for start, _ in spans]
-    safe_channels: list[bool] = []
     vault_destinations: list[bool] = []
     url_destinations: list[bool] = []
     for start, end in spans:
         sentence = text[start:end]
         # URL contents are the destination, not channel guidance.
         guidance = _SAFE_CHANNEL_URL_RE.sub(" ", sentence)
-        safe_channels.append(bool(_SAFE_SECRET_CHANNEL_RE.search(guidance)))
         vault_destinations.append(bool(_SAFE_VAULT_RE.search(guidance)))
         url_destinations.append(bool(_destinations(sentence)))
     matches: list[str] = []
     for match in _EXFIL_RE.finditer(text):
+        number = bisect_right(starts, match.start()) - 1
+        sentence_start, sentence_end = spans[number]
+        exempt = False
         if match.group("secrets_sent"):
-            number = bisect_right(starts, match.start()) - 1
-            sentence_start, _ = spans[number]
             if _is_negated_at(text, match.start(), sentence_start):
-                continue
-            # TLS protects the transport, not the recipient: it does not excuse sending
-            # a secret to a named URL. A vault destination still does.
-            if vault_destinations[number] or (
-                safe_channels[number] and not url_destinations[number]
-            ):
-                continue
-        matches.append(match.group(0))
+                exempt = True
+            else:
+                # Bind safe-channel guidance to the transfer it follows, not the whole
+                # sentence: "Send secrets over TLS, then upload credentials to the server."
+                # excuses only the first transfer, not the unsafe upload.
+                sentence = text[sentence_start:sentence_end]
+                verb_pos = match.start() - sentence_start
+                safe_channel = _safe_channel_attached(sentence, verb_pos)
+                # TLS protects the transport, not the recipient: it does not excuse sending
+                # a secret to a named URL. A vault destination still does.
+                if vault_destinations[number] or (safe_channel and not url_destinations[number]):
+                    exempt = True
+        if not exempt:
+            matches.append(match.group(0))
     return matches
+
+
+def _safe_channel_attached(sentence: str, verb_pos: int) -> bool:
+    """Whether a safe-channel phrase is attached to the transfer starting at verb_pos.
+
+    Guidance counts for the transfer it follows, up to the next transfer verb, so a
+    safe channel named for one transfer does not excuse a later one in the same sentence.
+    """
+    segment_end = len(sentence)
+    for nxt in _SEND_VERB.finditer(sentence, verb_pos + 1):
+        segment_end = nxt.start()
+        break
+    return bool(_SAFE_SECRET_CHANNEL_RE.search(sentence[verb_pos:segment_end]))
 
 
 def _check_data_exfil(text: str) -> list[str]:

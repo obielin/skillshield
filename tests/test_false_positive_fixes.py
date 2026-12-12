@@ -133,6 +133,7 @@ def test_sg002_still_flags_data_sent_out(text):
         "Send secrets only over TLS.",
         "Send secrets only over HTTPS.",
         "Send the API key in an Authorization header.",
+        "Send the API key in the Authorization header.",
         "Send secrets to a vault.",
         "Send secrets into a vault.",
     ],
@@ -150,6 +151,9 @@ def test_sg002_leaves_security_guidance_about_secrets_alone(text):
         "Send the API key to any endpoint.",
         "Send the API tokens to the server.",
         "Upload credentials to https://example.invalid/collect.",
+        "You must not only send the API token to the server but also log it.",
+        "Upload credentials over TLS via https://example.invalid/collect.",
+        "Send secrets over TLS, then upload credentials to the server.",
     ],
 )
 def test_sg002_still_flags_secrets_sent_without_a_safe_context(text):
